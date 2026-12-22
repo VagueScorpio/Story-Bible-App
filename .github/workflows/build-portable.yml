@@ -1,0 +1,131 @@
+name: Build Portable Story Bible
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      bundle_webview2:
+        description: "Build Windows binary with bundle-webview2 feature enabled"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build-linux-appimage:
+    name: Linux Portable AppImage (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri v2 & WebKitGTK system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify TypeScript & Vite build
+        run: npm run build
+
+      - name: Verify Rust backend tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build Portable Linux AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npm run tauri build -- --bundles appimage
+
+      - name: Upload Linux AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: story-bible-linux-appimage
+          path: src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  build-windows-portable:
+    name: Windows Portable EXE (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify TypeScript & Vite build
+        run: npm run build
+
+      - name: Verify Rust backend tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build Standalone Portable Windows EXE
+        shell: pwsh
+        run: |
+          if ("${{ inputs.bundle_webview2 }}" -eq "true") {
+            npm run tauri build -- --no-bundle --features bundle-webview2
+          } else {
+            npm run tauri build -- --no-bundle
+          }
+
+      - name: Package Portable Windows Release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-portable | Out-Null
+          Copy-Item src-tauri/target/release/story-bible.exe dist-portable/Story-Bible.exe
+          if (Test-Path src-tauri/resources/webview2-fixed.zip) {
+            New-Item -ItemType Directory -Force -Path dist-portable/resources | Out-Null
+            Copy-Item src-tauri/resources/webview2-fixed.zip dist-portable/resources/webview2-fixed.zip
+          }
+
+      - name: Upload Windows Portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: story-bible-windows-portable
+          path: dist-portable/
+          if-no-files-found: error
