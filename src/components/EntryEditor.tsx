@@ -390,6 +390,52 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
     [draft.body]
   );
 
+  const renderLinkCard = (l: LinkItem, direction: "outgoing" | "incoming") => {
+    const isOut = direction === "outgoing";
+    const otherId = isOut ? l.target_id : l.source_id;
+    const other = entryMap.get(otherId);
+    const otherCat = other ? catMap.get(other.category) : null;
+    return (
+      <div
+        key={l.id}
+        className="flex items-start justify-between gap-2 p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800/80 text-xs"
+      >
+        <div>
+          <span
+            className={`${isOut ? "text-indigo-300" : "text-emerald-300"} font-semibold`}
+          >
+            {isOut ? l.forward_label : l.reverse_label}
+          </span>{" "}
+          <span className="text-zinc-500">{isOut ? "→" : "←"}</span>{" "}
+          <button
+            onClick={() => onNavigateEntry(otherId)}
+            className={`font-semibold text-zinc-100 ${
+              isOut ? "hover:text-indigo-300" : "hover:text-emerald-300"
+            } hover:underline`}
+          >
+            {other?.title ?? otherId}
+          </button>
+          {otherCat && (
+            <span
+              className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-full"
+              style={{ backgroundColor: `${otherCat.color}33`, color: otherCat.color }}
+            >
+              {otherCat.name}
+            </span>
+          )}
+          {l.notes && <p className="text-[11px] text-zinc-400 mt-1">{l.notes}</p>}
+        </div>
+        <button
+          onClick={() => void handleRemoveLink(l.id)}
+          className="text-zinc-500 hover:text-rose-400 p-1"
+          title="Delete Link"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div className="flex flex-col h-full overflow-hidden bg-zinc-950">
       {/* Sticky Top Editor Header */}
@@ -1190,47 +1236,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
             </form>
 
             <div className="space-y-1.5">
-              {outgoingLinks.map((l) => {
-                const target = entryMap.get(l.target_id);
-                const tCat = target ? catMap.get(target.category) : null;
-                return (
-                  <div
-                    key={l.id}
-                    className="flex items-start justify-between gap-2 p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800/80 text-xs"
-                  >
-                    <div>
-                      <span className="text-indigo-300 font-semibold">
-                        {l.forward_label}
-                      </span>{" "}
-                      <span className="text-zinc-500">→</span>{" "}
-                      <button
-                        onClick={() => onNavigateEntry(l.target_id)}
-                        className="font-semibold text-zinc-100 hover:text-indigo-300 hover:underline"
-                      >
-                        {target?.title ?? l.target_id}
-                      </button>
-                      {tCat && (
-                        <span
-                          className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-full text-zinc-100"
-                          style={{ backgroundColor: `${tCat.color}33`, color: tCat.color }}
-                        >
-                          {tCat.name}
-                        </span>
-                      )}
-                      {l.notes && (
-                        <p className="text-[11px] text-zinc-400 mt-1">{l.notes}</p>
-                      )}
-                    </div>
-                    <button
-                      onClick={() => void handleRemoveLink(l.id)}
-                      className="text-zinc-500 hover:text-rose-400 p-1"
-                      title="Delete Link"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
+              {outgoingLinks.map((l) => renderLinkCard(l, "outgoing"))}
               {outgoingLinks.length === 0 && (
                 <p className="text-xs text-zinc-500 italic">No outgoing links yet.</p>
               )}
@@ -1248,47 +1254,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
             </p>
 
             <div className="space-y-1.5">
-              {incomingLinks.map((l) => {
-                const source = entryMap.get(l.source_id);
-                const sCat = source ? catMap.get(source.category) : null;
-                return (
-                  <div
-                    key={l.id}
-                    className="flex items-start justify-between gap-2 p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800/80 text-xs"
-                  >
-                    <div>
-                      <span className="text-emerald-300 font-semibold">
-                        {l.reverse_label}
-                      </span>{" "}
-                      <span className="text-zinc-500">←</span>{" "}
-                      <button
-                        onClick={() => onNavigateEntry(l.source_id)}
-                        className="font-semibold text-zinc-100 hover:text-emerald-300 hover:underline"
-                      >
-                        {source?.title ?? l.source_id}
-                      </button>
-                      {sCat && (
-                        <span
-                          className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-full"
-                          style={{ backgroundColor: `${sCat.color}33`, color: sCat.color }}
-                        >
-                          {sCat.name}
-                        </span>
-                      )}
-                      {l.notes && (
-                        <p className="text-[11px] text-zinc-400 mt-1">{l.notes}</p>
-                      )}
-                    </div>
-                    <button
-                      onClick={() => void handleRemoveLink(l.id)}
-                      className="text-zinc-500 hover:text-rose-400 p-1"
-                      title="Delete Link"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
+              {incomingLinks.map((l) => renderLinkCard(l, "incoming"))}
               {incomingLinks.length === 0 && (
                 <p className="text-xs text-zinc-500 italic">
                   No backlinks yet. Linking another entry to this one will automatically populate this panel.
