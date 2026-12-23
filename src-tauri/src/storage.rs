@@ -120,6 +120,29 @@ pub fn resolve_safe_project_subpath(
     Ok(candidate)
 }
 
+fn try_push_project(
+    path: &Path,
+    is_internal: bool,
+    seen_paths: &mut std::collections::HashSet<String>,
+    results: &mut Vec<ProjectSummary>,
+) {
+    let norm = to_forward_slash(path);
+    if seen_paths.contains(&norm) || !path.is_dir() || !path.join("project.json").exists() {
+        return;
+    }
+    if let Ok(meta) = read_project_meta(path) {
+        seen_paths.insert(norm.clone());
+        results.push(ProjectSummary {
+            title: meta.title,
+            path: norm,
+            is_internal,
+            author: meta.author,
+            description: meta.description,
+            updated_at: meta.updated_at,
+        });
+    }
+}
+
 pub fn list_available_projects() -> Result<Vec<ProjectSummary>, String> {
     let mut results: Vec<ProjectSummary> = Vec::new();
     let mut seen_paths = std::collections::HashSet::new();
@@ -129,46 +152,12 @@ pub fn list_available_projects() -> Result<Vec<ProjectSummary>, String> {
         && let Ok(read_dir) = fs::read_dir(&internal_root)
     {
         for item in read_dir.flatten() {
-            let p = item.path();
-            if p.is_dir()
-                && p.join("project.json").exists()
-                && let Ok(meta) = read_project_meta(&p)
-            {
-                let norm = to_forward_slash(&p);
-                seen_paths.insert(norm.clone());
-                results.push(ProjectSummary {
-                    title: meta.title,
-                    path: norm,
-                    is_internal: true,
-                    author: meta.author,
-                    description: meta.description,
-                    updated_at: meta.updated_at,
-                });
-            }
+            try_push_project(&item.path(), true, &mut seen_paths, &mut results);
         }
     }
 
-    let cfg = load_app_config();
-    for recent in cfg.recent_projects {
-        if seen_paths.contains(&recent.path) {
-            continue;
-        }
-        let p = PathBuf::from(&recent.path);
-        if p.is_dir()
-            && p.join("project.json").exists()
-            && let Ok(meta) = read_project_meta(&p)
-        {
-            let norm = to_forward_slash(&p);
-            seen_paths.insert(norm.clone());
-            results.push(ProjectSummary {
-                title: meta.title,
-                path: norm,
-                is_internal: false,
-                author: meta.author,
-                description: meta.description,
-                updated_at: meta.updated_at,
-            });
-        }
+    for recent in load_app_config().recent_projects {
+        try_push_project(Path::new(&recent.path), false, &mut seen_paths, &mut results);
     }
 
     results.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -364,6 +353,14 @@ fn load_templates_from_dir(dir: &Path, scope: &str, out: &mut Vec<ExportTemplate
     }
 }
 
+fn template_dir_for_scope(project_path: &Path, scope: &str) -> PathBuf {
+    if scope == "global" {
+        global_templates_dir()
+    } else {
+        project_path.join("templates")
+    }
+}
+
 pub fn save_template(project_path: &Path, template: &ExportTemplate) -> Result<ExportTemplate, String> {
     let mut tpl = template.clone();
     if tpl.id.trim().is_empty() {
@@ -379,13 +376,11 @@ pub fn save_template(project_path: &Path, template: &ExportTemplate) -> Result<E
     if is_builtin_template_id(&tpl.id) {
         tpl.id = format!("{}-custom", tpl.id);
     }
-
-    let target_dir = if tpl.scope == "global" {
-        global_templates_dir()
-    } else {
+    if tpl.scope != "global" {
         tpl.scope = "project".to_string();
-        project_path.join("templates")
-    };
+    }
+
+    let target_dir = template_dir_for_scope(project_path, &tpl.scope);
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed to create templates dir: {}", e))?;
     let file_path = target_dir.join(format!("{}.json", tpl.id));
@@ -397,12 +392,8 @@ pub fn delete_template(project_path: &Path, template_id: &str, scope: &str) -> R
     if scope == "builtin" || is_builtin_template_id(template_id) {
         return Err("Built-in templates cannot be deleted. Duplicate it to customize.".to_string());
     }
-    let dir = if scope == "global" {
-        global_templates_dir()
-    } else {
-        project_path.join("templates")
-    };
-    let path = dir.join(format!("{}.json", slugify(template_id)));
+    let path = template_dir_for_scope(project_path, scope)
+        .join(format!("{}.json", slugify(template_id)));
     if path.exists() {
         fs::remove_file(&path).map_err(|e| format!("Failed to delete template: {}", e))?;
     }
