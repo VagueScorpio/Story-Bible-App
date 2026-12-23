@@ -887,6 +887,42 @@ fn load_image_as_png_bytes(
     Ok(cursor.into_inner())
 }
 
+fn docx_styled_para(
+    text: impl Into<String>,
+    size: usize,
+    color: Option<&str>,
+    bold: bool,
+    italic: bool,
+) -> Paragraph {
+    let mut r = Run::new().add_text(text).size(size);
+    if let Some(c) = color {
+        r = r.color(c);
+    }
+    if bold {
+        r = r.bold();
+    }
+    if italic {
+        r = r.italic();
+    }
+    Paragraph::new().add_run(r)
+}
+
+fn docx_text(text: impl Into<String>, size: usize) -> Paragraph {
+    docx_styled_para(text, size, None, false, false)
+}
+
+fn docx_heading(text: impl Into<String>, size: usize, color: &str) -> Paragraph {
+    docx_styled_para(text, size, Some(color), true, false)
+}
+
+fn docx_italic(text: impl Into<String>, size: usize, color: &str) -> Paragraph {
+    docx_styled_para(text, size, Some(color), false, true)
+}
+
+fn docx_cell(text: impl Into<String>, size: usize, bold: bool) -> TableCell {
+    TableCell::new().add_paragraph(docx_styled_para(text, size, None, bold, false))
+}
+
 fn export_docx(
     project_path: &Path,
     output_path: &Path,
@@ -904,42 +940,24 @@ fn export_docx(
 
     // Title Banner
     docx = docx.add_paragraph(
-        Paragraph::new().align(AlignmentType::Center).add_run(
-            Run::new()
-                .add_text(format!("{}{}", data.meta.title, subtitle_suffix))
-                .bold()
-                .size(52)
-                .color("1E1B4B"),
-        ),
+        docx_heading(format!("{}{}", data.meta.title, subtitle_suffix), 52, "1E1B4B")
+            .align(AlignmentType::Center),
     );
     if !data.meta.author.is_empty() {
         docx = docx.add_paragraph(
-            Paragraph::new().align(AlignmentType::Center).add_run(
-                Run::new()
-                    .add_text(format!("By {}", data.meta.author))
-                    .italic()
-                    .size(24)
-                    .color("4B5563"),
-            ),
+            docx_italic(format!("By {}", data.meta.author), 24, "4B5563")
+                .align(AlignmentType::Center),
         );
     }
     if !data.meta.description.is_empty() {
         docx = docx.add_paragraph(
-            Paragraph::new().align(AlignmentType::Center).add_run(
-                Run::new()
-                    .add_text(&data.meta.description)
-                    .size(22)
-                    .color("374151"),
-            ),
+            docx_styled_para(&data.meta.description, 22, Some("374151"), false, false)
+                .align(AlignmentType::Center),
         );
     }
     docx = docx.add_paragraph(
-        Paragraph::new().align(AlignmentType::Center).add_run(
-            Run::new()
-                .add_text(format!("Generated {}", data.generated_at))
-                .size(18)
-                .color("6B7280"),
-        ),
+        docx_styled_para(format!("Generated {}", data.generated_at), 18, Some("6B7280"), false, false)
+            .align(AlignmentType::Center),
     );
     docx = docx.add_paragraph(Paragraph::new());
 
@@ -959,49 +977,21 @@ fn export_docx(
     };
 
     for group in &groups {
-        docx = docx.add_paragraph(
-            Paragraph::new().add_run(
-                Run::new()
-                    .add_text(&group.name)
-                    .bold()
-                    .size(36)
-                    .color("312E81"),
-            ),
-        );
+        docx = docx.add_paragraph(docx_heading(&group.name, 36, "312E81"));
 
         for entry in &group.entries {
             if template_id == "chronological-event-log" && !entry.time_elapsed.is_empty() {
-                docx = docx.add_paragraph(
-                    Paragraph::new().add_run(
-                        Run::new()
-                            .add_text(format!("[ {} ]", entry.time_elapsed))
-                            .italic()
-                            .size(20)
-                            .color("B45309"),
-                    ),
-                );
+                docx = docx.add_paragraph(docx_italic(
+                    format!("[ {} ]", entry.time_elapsed),
+                    20,
+                    "B45309",
+                ));
             }
 
-            docx = docx.add_paragraph(
-                Paragraph::new().add_run(
-                    Run::new()
-                        .add_text(&entry.title)
-                        .bold()
-                        .size(28)
-                        .color("111827"),
-                ),
-            );
+            docx = docx.add_paragraph(docx_heading(&entry.title, 28, "111827"));
 
             if !entry.summary.is_empty() {
-                docx = docx.add_paragraph(
-                    Paragraph::new().add_run(
-                        Run::new()
-                            .add_text(&entry.summary)
-                            .italic()
-                            .size(21)
-                            .color("4B5563"),
-                    ),
-                );
+                docx = docx.add_paragraph(docx_italic(&entry.summary, 21, "4B5563"));
             }
 
             // Metadata table
@@ -1011,16 +1001,8 @@ fn export_docx(
                     rows.push(TableRow::new(vec![
                         TableCell::new()
                             .width(2600, WidthType::Dxa)
-                            .add_paragraph(
-                                Paragraph::new().add_run(
-                                    Run::new().add_text(label).bold().size(20).color("1F2937"),
-                                ),
-                            ),
-                        TableCell::new()
-                            .width(6400, WidthType::Dxa)
-                            .add_paragraph(
-                                Paragraph::new().add_run(Run::new().add_text(val).size(20)),
-                            ),
+                            .add_paragraph(docx_heading(label, 20, "1F2937")),
+                        docx_cell(val, 20, false).width(6400, WidthType::Dxa),
                     ]));
                 }
             };
@@ -1062,77 +1044,38 @@ fn export_docx(
                 if trimmed.is_empty() {
                     continue;
                 }
-                if let Some(h) = trimmed.strip_prefix("### ") {
-                    docx = docx.add_paragraph(
-                        Paragraph::new()
-                            .add_run(Run::new().add_text(h).bold().size(23).color("374151")),
-                    );
+                let para = if let Some(h) = trimmed.strip_prefix("### ") {
+                    docx_heading(h, 23, "374151")
                 } else if let Some(h) = trimmed.strip_prefix("## ") {
-                    docx = docx.add_paragraph(
-                        Paragraph::new()
-                            .add_run(Run::new().add_text(h).bold().size(25).color("1F2937")),
-                    );
+                    docx_heading(h, 25, "1F2937")
                 } else if let Some(h) = trimmed.strip_prefix("# ") {
-                    docx = docx.add_paragraph(
-                        Paragraph::new()
-                            .add_run(Run::new().add_text(h).bold().size(26).color("111827")),
-                    );
+                    docx_heading(h, 26, "111827")
                 } else if let Some(b) = trimmed
                     .strip_prefix("- ")
                     .or_else(|| trimmed.strip_prefix("* "))
                 {
-                    docx = docx.add_paragraph(
-                        Paragraph::new().add_run(Run::new().add_text(format!("• {}", b)).size(21)),
-                    );
+                    docx_text(format!("• {}", b), 21)
                 } else if let Some(q) = trimmed.strip_prefix("> ") {
-                    docx = docx.add_paragraph(
-                        Paragraph::new()
-                            .add_run(Run::new().add_text(q).italic().size(21).color("4B5563")),
-                    );
+                    docx_italic(q, 21, "4B5563")
                 } else {
-                    docx = docx.add_paragraph(
-                        Paragraph::new().add_run(Run::new().add_text(trimmed).size(21)),
-                    );
-                }
+                    docx_text(trimmed, 21)
+                };
+                docx = docx.add_paragraph(para);
             }
 
             // Relationships
             if !entry.outgoing_links.is_empty() || !entry.incoming_links.is_empty() {
-                docx = docx.add_paragraph(
-                    Paragraph::new().add_run(
-                        Run::new()
-                            .add_text("Relationships")
-                            .bold()
-                            .size(22)
-                            .color("312E81"),
-                    ),
-                );
+                docx = docx.add_paragraph(docx_heading("Relationships", 22, "312E81"));
                 let mut rel_rows = vec![TableRow::new(vec![
-                    TableCell::new().add_paragraph(
-                        Paragraph::new().add_run(Run::new().add_text("Relation").bold().size(19)),
-                    ),
-                    TableCell::new().add_paragraph(
-                        Paragraph::new().add_run(Run::new().add_text("Entry").bold().size(19)),
-                    ),
-                    TableCell::new().add_paragraph(
-                        Paragraph::new().add_run(Run::new().add_text("Notes").bold().size(19)),
-                    ),
+                    docx_cell("Relation", 19, true),
+                    docx_cell("Entry", 19, true),
+                    docx_cell("Notes", 19, true),
                 ])];
                 for l in entry.outgoing_links.iter().chain(entry.incoming_links.iter()) {
                     rel_rows.push(TableRow::new(vec![
-                        TableCell::new().add_paragraph(
-                            Paragraph::new().add_run(Run::new().add_text(&l.label).size(19)),
-                        ),
-                        TableCell::new().add_paragraph(
-                            Paragraph::new().add_run(
-                                Run::new()
-                                    .add_text(format!("{} ({})", l.other_title, l.other_category))
-                                    .size(19),
-                            ),
-                        ),
-                        TableCell::new().add_paragraph(
-                            Paragraph::new().add_run(Run::new().add_text(&l.notes).size(19)),
-                        ),
+                        docx_cell(&l.label, 19, false),
+                        docx_cell(format!("{} ({})", l.other_title, l.other_category), 19, false),
+                        docx_cell(&l.notes, 19, false),
                     ]));
                 }
                 docx = docx.add_table(Table::new(rel_rows));
@@ -1140,30 +1083,18 @@ fn export_docx(
 
             // Continuity Notes
             if !entry.continuity_notes.is_empty() {
-                docx = docx.add_paragraph(
-                    Paragraph::new().add_run(
-                        Run::new()
-                            .add_text("Age & Continuity")
-                            .bold()
-                            .size(22)
-                            .color("B45309"),
-                    ),
-                );
+                docx = docx.add_paragraph(docx_heading("Age & Continuity", 22, "B45309"));
                 for note in &entry.continuity_notes {
-                    let text = if let Some(w) = &note.warning {
-                        format!(
-                            "• {} (Year {}, {}): Age {} — WARNING: {}",
-                            note.other_title, note.event_year, note.calendar_name, note.age, w
-                        )
-                    } else {
-                        format!(
-                            "• {} (Year {}, {}): Age {}",
-                            note.other_title, note.event_year, note.calendar_name, note.age
-                        )
-                    };
-                    docx = docx.add_paragraph(
-                        Paragraph::new().add_run(Run::new().add_text(text).size(20)),
+                    let suffix = note
+                        .warning
+                        .as_deref()
+                        .map(|w| format!(" — WARNING: {}", w))
+                        .unwrap_or_default();
+                    let text = format!(
+                        "• {} (Year {}, {}): Age {}{}",
+                        note.other_title, note.event_year, note.calendar_name, note.age, suffix
                     );
+                    docx = docx.add_paragraph(docx_text(text, 20));
                 }
             }
 
@@ -1183,15 +1114,7 @@ fn export_docx(
                         } else {
                             format!("{} — {}", att.filename, att.caption)
                         };
-                        docx = docx.add_paragraph(
-                            Paragraph::new().add_run(
-                                Run::new()
-                                    .add_text(caption)
-                                    .italic()
-                                    .size(18)
-                                    .color("6B7280"),
-                            ),
-                        );
+                        docx = docx.add_paragraph(docx_italic(caption, 18, "6B7280"));
                     }
                 }
             }
