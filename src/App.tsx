@@ -76,6 +76,32 @@ const TIER_RANK: Record<string, number> = {
   Peripheral: 2,
 };
 
+const BANNER_TONES = {
+  warning: ["bg-amber-950/80 border-amber-700/60 text-amber-200", "text-amber-300 hover:text-white"],
+  error: ["bg-rose-950/80 border-rose-700/60 text-rose-200", "text-rose-300 hover:text-white"],
+  notice: ["bg-emerald-950/80 border-emerald-700/60 text-emerald-200", "text-emerald-300 hover:text-white"],
+} as const;
+
+function StatusBanner({ tone, message, onDismiss }: {
+  tone: keyof typeof BANNER_TONES;
+  message: string | null;
+  onDismiss: () => void;
+}) {
+  if (!message) return null;
+  const [box, close] = BANNER_TONES[tone];
+  return (
+    <div className={`px-4 py-2 border-b text-xs flex items-center justify-between gap-2 shrink-0 ${box}`}>
+      <span className="flex items-center gap-2">
+        {tone === "warning" && <AlertTriangle className="w-4 h-4 shrink-0" />}
+        {message}
+      </span>
+      <button onClick={onDismiss} className={close}>
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+}
+
 export function App() {
   const [portableRoot, setPortableRoot] = useState("");
   const [bootstrapWarning, setBootstrapWarning] = useState<string | null>(null);
@@ -506,17 +532,7 @@ export function App() {
   if (!project) {
     return (
       <div className="min-h-screen w-full bg-zinc-950 flex flex-col">
-        {bootstrapWarning && (
-          <div className="px-4 py-2 bg-amber-950/80 border-b border-amber-700/60 text-amber-200 text-xs flex items-center justify-between gap-2">
-            <span className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              {bootstrapWarning}
-            </span>
-            <button onClick={() => setBootstrapWarning(null)}>
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
+        <StatusBanner tone="warning" message={bootstrapWarning} onDismiss={() => setBootstrapWarning(null)} />
         <ProjectHub
           portableRoot={portableRoot}
           projects={projects}
@@ -530,43 +546,9 @@ export function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden">
-      {/* Global Startup Warning or Action Error Banner */}
-      {bootstrapWarning && (
-        <div className="px-4 py-2 bg-amber-950/80 border-b border-amber-700/60 text-amber-200 text-xs flex items-center justify-between gap-2 shrink-0">
-          <span className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            {bootstrapWarning}
-          </span>
-          <button
-            onClick={() => setBootstrapWarning(null)}
-            className="text-amber-300 hover:text-white"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-      {appError && (
-        <div className="px-4 py-2 bg-rose-950/80 border-b border-rose-700/60 text-rose-200 text-xs flex items-center justify-between gap-2 shrink-0">
-          <span>{appError}</span>
-          <button
-            onClick={() => setAppError(null)}
-            className="text-rose-300 hover:text-white"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-      {appNotice && (
-        <div className="px-4 py-2 bg-emerald-950/80 border-b border-emerald-700/60 text-emerald-200 text-xs flex items-center justify-between gap-2 shrink-0">
-          <span>{appNotice}</span>
-          <button
-            onClick={() => setAppNotice(null)}
-            className="text-emerald-300 hover:text-white"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <StatusBanner tone="warning" message={bootstrapWarning} onDismiss={() => setBootstrapWarning(null)} />
+      <StatusBanner tone="error" message={appError} onDismiss={() => setAppError(null)} />
+      <StatusBanner tone="notice" message={appNotice} onDismiss={() => setAppNotice(null)} />
 
       {/* Top Application Bar */}
       <header className="h-13 px-4 border-b border-zinc-800 bg-zinc-900/90 flex items-center justify-between gap-4 shrink-0">
