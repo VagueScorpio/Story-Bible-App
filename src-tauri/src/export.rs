@@ -268,43 +268,41 @@ fn filter_entries(
     selected_categories: &[String],
     selected_entry_ids: &[String],
 ) -> Vec<Entry> {
-    match selection_mode {
+    let mode = match selection_mode {
+        Some("entries") | Some("categories") => selection_mode,
+        _ if !selected_entry_ids.is_empty() => Some("entries"),
+        _ if !selected_categories.is_empty() => Some("categories"),
+        _ => None,
+    };
+    match mode {
         Some("entries") => {
-            let id_set: HashSet<&str> = selected_entry_ids.iter().map(|s| s.as_str()).collect();
-            return all_entries
+            let id_set: HashSet<&str> = selected_entry_ids.iter().map(String::as_str).collect();
+            all_entries
                 .iter()
                 .filter(|e| id_set.contains(e.id.as_str()))
                 .cloned()
-                .collect();
+                .collect()
         }
         Some("categories") => {
-            let cat_set: HashSet<&str> = selected_categories.iter().map(|s| s.as_str()).collect();
-            return all_entries
+            let cat_set: HashSet<&str> = selected_categories.iter().map(String::as_str).collect();
+            all_entries
                 .iter()
                 .filter(|e| cat_set.contains(e.category.as_str()))
                 .cloned()
-                .collect();
+                .collect()
         }
-        _ => {}
+        _ => all_entries.to_vec(),
     }
+}
 
-    if !selected_entry_ids.is_empty() {
-        let id_set: HashSet<&str> = selected_entry_ids.iter().map(|s| s.as_str()).collect();
-        return all_entries
-            .iter()
-            .filter(|e| id_set.contains(e.id.as_str()))
-            .cloned()
-            .collect();
+fn format_lifespan_bound(display: &str, year: Option<i64>) -> String {
+    if !display.trim().is_empty() {
+        display.to_string()
+    } else if let Some(y) = year {
+        format!("Year {}", y)
+    } else {
+        String::new()
     }
-    if !selected_categories.is_empty() {
-        let cat_set: HashSet<&str> = selected_categories.iter().map(|s| s.as_str()).collect();
-        return all_entries
-            .iter()
-            .filter(|e| cat_set.contains(e.category.as_str()))
-            .cloned()
-            .collect();
-    }
-    all_entries.to_vec()
 }
 
 struct PreparedExportData {
@@ -384,55 +382,46 @@ fn prepare_export_data(
             let mut continuity_notes = Vec::new();
             let mut seen_continuity: HashSet<(&str, &str)> = HashSet::new();
 
-            if let Some(out_links) = outgoing_index.get(e.id.as_str()) {
-                for link in out_links {
-                    if let Some(other) = entry_map.get(link.target_id.as_str()) {
-                        outgoing.push(ResolvedLink {
-                            other_id: other.id.clone(),
-                            other_title: other.title.clone(),
-                            other_category: cat_map
-                                .get(other.category.as_str())
-                                .copied()
-                                .unwrap_or(other.category.as_str())
-                                .to_string(),
-                            label: link.forward_label.clone(),
-                            reverse_label: link.reverse_label.clone(),
-                            notes: link.notes.clone(),
-                        });
-                        if let Some((pair_key, note)) =
-                            compute_pair_continuity(e, other, &cal_map)
-                            && seen_continuity.insert(pair_key)
-                        {
-                            continuity_notes.push(note);
+            let mut collect_links = |index: &HashMap<&str, Vec<&LinkItem>>,
+                                     outgoing_dir: bool,
+                                     dest: &mut Vec<ResolvedLink>| {
+                if let Some(list) = index.get(e.id.as_str()) {
+                    for link in list {
+                        let other_id = if outgoing_dir {
+                            link.target_id.as_str()
+                        } else {
+                            link.source_id.as_str()
+                        };
+                        if let Some(other) = entry_map.get(other_id) {
+                            let (label, reverse_label) = if outgoing_dir {
+                                (link.forward_label.clone(), link.reverse_label.clone())
+                            } else {
+                                (link.reverse_label.clone(), link.forward_label.clone())
+                            };
+                            dest.push(ResolvedLink {
+                                other_id: other.id.clone(),
+                                other_title: other.title.clone(),
+                                other_category: cat_map
+                                    .get(other.category.as_str())
+                                    .copied()
+                                    .unwrap_or(other.category.as_str())
+                                    .to_string(),
+                                label,
+                                reverse_label,
+                                notes: link.notes.clone(),
+                            });
+                            if let Some((pair_key, note)) =
+                                compute_pair_continuity(e, other, &cal_map)
+                                && seen_continuity.insert(pair_key)
+                            {
+                                continuity_notes.push(note);
+                            }
                         }
                     }
                 }
-            }
-
-            if let Some(in_links) = incoming_index.get(e.id.as_str()) {
-                for link in in_links {
-                    if let Some(other) = entry_map.get(link.source_id.as_str()) {
-                        incoming.push(ResolvedLink {
-                            other_id: other.id.clone(),
-                            other_title: other.title.clone(),
-                            other_category: cat_map
-                                .get(other.category.as_str())
-                                .copied()
-                                .unwrap_or(other.category.as_str())
-                                .to_string(),
-                            label: link.reverse_label.clone(),
-                            reverse_label: link.forward_label.clone(),
-                            notes: link.notes.clone(),
-                        });
-                        if let Some((pair_key, note)) =
-                            compute_pair_continuity(e, other, &cal_map)
-                            && seen_continuity.insert(pair_key)
-                        {
-                            continuity_notes.push(note);
-                        }
-                    }
-                }
-            }
+            };
+            collect_links(&outgoing_index, true, &mut outgoing);
+            collect_links(&incoming_index, false, &mut incoming);
 
             continuity_notes.sort_by_key(|n| n.event_year);
 
@@ -441,28 +430,12 @@ fn prepare_export_data(
             let birth_display = e
                 .lifespan
                 .as_ref()
-                .map(|l| {
-                    if !l.birth_display.trim().is_empty() {
-                        l.birth_display.clone()
-                    } else if let Some(by) = l.birth_year {
-                        format!("Year {}", by)
-                    } else {
-                        String::new()
-                    }
-                })
+                .map(|l| format_lifespan_bound(&l.birth_display, l.birth_year))
                 .unwrap_or_default();
             let death_display = e
                 .lifespan
                 .as_ref()
-                .map(|l| {
-                    if !l.death_display.trim().is_empty() {
-                        l.death_display.clone()
-                    } else if let Some(dy) = l.death_year {
-                        format!("Year {}", dy)
-                    } else {
-                        String::new()
-                    }
-                })
+                .map(|l| format_lifespan_bound(&l.death_display, l.death_year))
                 .unwrap_or_default();
 
             EnrichedEntry {
@@ -779,6 +752,16 @@ fn render_print_html_from_data(
     ))
 }
 
+fn find_export_template(project_path: &Path, template_id: &str) -> Result<ExportTemplate, String> {
+    let templates = load_all_templates(project_path);
+    templates
+        .iter()
+        .find(|t| t.id == template_id)
+        .or_else(|| templates.first())
+        .cloned()
+        .ok_or_else(|| "No export template found".to_string())
+}
+
 pub fn render_print_html(
     project_path: &Path,
     template_id: &str,
@@ -793,14 +776,8 @@ pub fn render_print_html(
         selected_categories,
         selected_entry_ids,
     )?;
-    let templates = load_all_templates(project_path);
-    let tpl = templates
-        .iter()
-        .find(|t| t.id == template_id)
-        .or_else(|| templates.first())
-        .ok_or_else(|| "No export template found".to_string())?;
-
-    render_print_html_from_data(project_path, &data, tpl, include_images)
+    let tpl = find_export_template(project_path, template_id)?;
+    render_print_html_from_data(project_path, &data, &tpl, include_images)
 }
 
 pub fn run_export(project_path: &Path, req: &ExportRequest) -> Result<ExportResult, String> {
@@ -810,12 +787,7 @@ pub fn run_export(project_path: &Path, req: &ExportRequest) -> Result<ExportResu
         &req.selected_categories,
         &req.selected_entry_ids,
     )?;
-    let templates = load_all_templates(project_path);
-    let tpl = templates
-        .iter()
-        .find(|t| t.id == req.template_id)
-        .or_else(|| templates.first())
-        .ok_or_else(|| "No export template found".to_string())?;
+    let tpl = find_export_template(project_path, &req.template_id)?;
 
     let out_path = Path::new(&req.output_path);
     if let Some(parent) = out_path.parent()
@@ -831,7 +803,7 @@ pub fn run_export(project_path: &Path, req: &ExportRequest) -> Result<ExportResu
             write_text_lf(out_path, &rendered)?;
         }
         "html" => {
-            let html = render_print_html_from_data(project_path, &data, tpl, req.include_images)?;
+            let html = render_print_html_from_data(project_path, &data, &tpl, req.include_images)?;
             write_text_lf(out_path, &html)?;
         }
         "docx" => {
