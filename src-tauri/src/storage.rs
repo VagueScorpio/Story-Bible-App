@@ -7,7 +7,7 @@ use image::ImageFormat;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::export::builtin_templates;
+use crate::export::{builtin_templates, BUILTIN_TEMPLATE_IDS};
 use crate::models::{
     default_categories, default_gregorian_calendar, AssetCleanupResult, CalendarDef, Entry,
     EntryFrontmatter, ExportPreset, ExportTemplate, LinkItem, LoadedProject, MediaAttachment,
@@ -309,7 +309,7 @@ pub fn write_export_presets(project_path: &Path, presets: &[ExportPreset]) -> Re
 }
 
 pub fn is_builtin_template_id(id: &str) -> bool {
-    builtin_templates().iter().any(|t| t.id == id)
+    BUILTIN_TEMPLATE_IDS.contains(&id)
 }
 
 pub fn load_all_templates(project_path: &Path) -> Vec<ExportTemplate> {

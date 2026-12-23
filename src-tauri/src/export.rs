@@ -89,6 +89,12 @@ pub struct CategoryGroup {
     pub entries: Vec<EnrichedEntry>,
 }
 
+pub const BUILTIN_TEMPLATE_IDS: &[&str] = &[
+    "full-story-bible",
+    "formatted-character-sketch",
+    "chronological-event-log",
+];
+
 pub fn builtin_templates() -> Vec<ExportTemplate> {
     vec![
         ExportTemplate {
