@@ -1166,7 +1166,7 @@ fn init_sheet<'a>(
     used_names: Option<&mut HashSet<String>>,
     columns: &[(&str, f64)],
     header_fmt: &Format,
-) -> Result<&'a mut rust_xlsxwriter::Worksheet, XlsxError> {
+) -> Result<&'a mut Worksheet, XlsxError> {
     let sheet = workbook.add_worksheet();
     let name = match used_names {
         Some(used) => sanitize_sheet_name(raw_name, used),
@@ -1181,7 +1181,7 @@ fn init_sheet<'a>(
 }
 
 fn finish_sheet(
-    sheet: &mut rust_xlsxwriter::Worksheet,
+    sheet: &mut Worksheet,
     row_count: usize,
     col_count: usize,
 ) -> Result<(), XlsxError> {

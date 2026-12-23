@@ -509,25 +509,32 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                   </div>
                 </div>
 
-                {selectionMode === "categories" ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2 text-xs">
-                      <button
-                        onClick={() =>
-                          setSelectedCategories(categories.map((c) => c.id))
-                        }
-                        className="text-indigo-400 hover:underline"
-                      >
-                        Select All
-                      </button>
-                      <span className="text-zinc-600">·</span>
-                      <button
-                        onClick={() => setSelectedCategories([])}
-                        className="text-zinc-400 hover:underline"
-                      >
-                        Clear
-                      </button>
-                    </div>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      onClick={() =>
+                        selectionMode === "categories"
+                          ? setSelectedCategories(categories.map((c) => c.id))
+                          : setSelectedEntryIds(entries.map((e) => e.id))
+                      }
+                      className="text-indigo-400 hover:underline"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-zinc-600">·</span>
+                    <button
+                      onClick={() =>
+                        selectionMode === "categories"
+                          ? setSelectedCategories([])
+                          : setSelectedEntryIds([])
+                      }
+                      className="text-zinc-400 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+
+                  {selectionMode === "categories" ? (
                     <div className="flex flex-wrap gap-2">
                       {categories.map((cat) => {
                         const checked = selectedCategories.includes(cat.id);
@@ -559,24 +566,7 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                         );
                       })}
                     </div>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2 text-xs">
-                      <button
-                        onClick={() => setSelectedEntryIds(entries.map((e) => e.id))}
-                        className="text-indigo-400 hover:underline"
-                      >
-                        Select All
-                      </button>
-                      <span className="text-zinc-600">·</span>
-                      <button
-                        onClick={() => setSelectedEntryIds([])}
-                        className="text-zinc-400 hover:underline"
-                      >
-                        Clear
-                      </button>
-                    </div>
+                  ) : (
                     <div className="max-h-52 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-1">
                       {entries.map((e) => {
                         const checked = selectedEntryIds.includes(e.id);
@@ -606,8 +596,8 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                         );
                       })}
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </section>
 
               {/* Export Action Buttons */}
