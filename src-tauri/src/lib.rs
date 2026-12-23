@@ -45,6 +45,22 @@ fn list_projects() -> Result<Vec<ProjectSummary>, String> {
     storage::list_available_projects()
 }
 
+fn set_active_project(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    path: PathBuf,
+) -> Result<(), String> {
+    app.asset_protocol_scope()
+        .allow_directory(&path, true)
+        .map_err(|e| format!("Failed to allow asset access for project folder: {}", e))?;
+    let mut guard = state
+        .active_project_path
+        .lock()
+        .map_err(|_| "Failed to lock application state".to_string())?;
+    *guard = Some(path);
+    Ok(())
+}
+
 #[tauri::command]
 fn create_project(
     app: AppHandle,
@@ -60,15 +76,7 @@ fn create_project(
         &description,
         custom_parent_dir.as_deref(),
     )?;
-    let path = PathBuf::from(&loaded.path);
-    app.asset_protocol_scope()
-        .allow_directory(&path, true)
-        .map_err(|e| format!("Failed to allow asset access for project folder: {}", e))?;
-    let mut guard = state
-        .active_project_path
-        .lock()
-        .map_err(|_| "Failed to lock application state".to_string())?;
-    *guard = Some(path);
+    set_active_project(&app, &state, PathBuf::from(&loaded.path))?;
     Ok(loaded)
 }
 
@@ -83,14 +91,7 @@ fn open_project(
         return Err(format!("Project folder does not exist: {}", project_path));
     }
     let loaded = storage::load_project(&path)?;
-    app.asset_protocol_scope()
-        .allow_directory(&path, true)
-        .map_err(|e| format!("Failed to allow asset access for project folder: {}", e))?;
-    let mut guard = state
-        .active_project_path
-        .lock()
-        .map_err(|_| "Failed to lock application state".to_string())?;
-    *guard = Some(path);
+    set_active_project(&app, &state, path)?;
     Ok(loaded)
 }
 

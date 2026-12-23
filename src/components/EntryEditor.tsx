@@ -31,7 +31,11 @@ import type {
   LinkItem,
   MediaAttachment,
 } from "../types";
-import { computeProjectContinuity, formatEntryDate } from "../utils/continuity";
+import {
+  computeProjectContinuity,
+  formatEntryDate,
+  parseOptionalInt,
+} from "../utils/continuity";
 import { renderMarkdownToHtml } from "../utils/markdown";
 
 const LINK_PRESETS = [
@@ -47,12 +51,6 @@ const LINK_PRESETS = [
 ];
 
 const TIERS: CharacterTier[] = ["Main", "Secondary", "Peripheral"];
-
-function parseOptionalInt(raw: string): number | null {
-  if (raw.trim() === "") return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? Math.trunc(n) : null;
-}
 
 type TiffPreviewState =
   | { status: "loading" }

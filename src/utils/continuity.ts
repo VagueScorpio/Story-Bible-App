@@ -1,5 +1,11 @@
 import type { CalendarDef, ContinuityRecord, Entry, LinkItem } from "../types";
 
+export function parseOptionalInt(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
+}
+
 export function formatEntryDate(entry: Entry, calendars: CalendarDef[]): string {
   const date = entry.date;
   if (!date) return "";

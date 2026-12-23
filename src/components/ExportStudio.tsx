@@ -233,12 +233,8 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
 
       // Print via a clean hidden same-origin iframe (reliable in WebKitGTK & WebView2 without popup blockers)
       const iframe = document.createElement("iframe");
-      iframe.style.position = "fixed";
-      iframe.style.right = "0";
-      iframe.style.bottom = "0";
-      iframe.style.width = "0";
-      iframe.style.height = "0";
-      iframe.style.border = "0";
+      iframe.style.cssText =
+        "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
       iframe.srcdoc = html;
       document.body.appendChild(iframe);
 

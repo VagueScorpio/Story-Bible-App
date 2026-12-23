@@ -40,18 +40,21 @@ export function renderMarkdownToHtml(markdown: string): string {
   const out: string[] = [];
   let inCode = false;
   let codeBuf: string[] = [];
-  let inUl = false;
-  let inOl = false;
+  let openListTag: "ul" | "ol" | null = null;
   let inTable = false;
 
   const closeLists = () => {
-    if (inUl) {
-      out.push("</ul>");
-      inUl = false;
+    if (openListTag) {
+      out.push(`</${openListTag}>`);
+      openListTag = null;
     }
-    if (inOl) {
-      out.push("</ol>");
-      inOl = false;
+  };
+
+  const ensureList = (tag: "ul" | "ol") => {
+    if (openListTag !== tag) {
+      closeLists();
+      out.push(`<${tag}>`);
+      openListTag = tag;
     }
   };
 
@@ -134,28 +137,14 @@ export function renderMarkdownToHtml(markdown: string): string {
     }
 
     if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-      if (inOl) {
-        out.push("</ol>");
-        inOl = false;
-      }
-      if (!inUl) {
-        out.push("<ul>");
-        inUl = true;
-      }
+      ensureList("ul");
       out.push(`<li>${renderInline(trimmed.slice(2))}</li>`);
       continue;
     }
 
     const olMatch = trimmed.match(/^\d+\.\s+(.*)$/);
     if (olMatch) {
-      if (inUl) {
-        out.push("</ul>");
-        inUl = false;
-      }
-      if (!inOl) {
-        out.push("<ol>");
-        inOl = true;
-      }
+      ensureList("ol");
       out.push(`<li>${renderInline(olMatch[1])}</li>`);
       continue;
     }

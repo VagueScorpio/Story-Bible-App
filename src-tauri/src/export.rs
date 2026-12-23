@@ -1757,37 +1757,33 @@ fn simple_markdown_to_html(md: &str) -> String {
                 continue;
             }
             let cells: Vec<&str> = t.trim_matches('|').split('|').map(|c| c.trim()).collect();
-            if !in_table {
-                out.push_str("<table><thead><tr>");
-                for c in &cells {
-                    out.push_str(&format!("<th>{}</th>", format_inline_html(c)));
-                }
-                out.push_str("</tr></thead><tbody>\n");
+            let (open, cell_tag, close) = if !in_table {
                 in_table = true;
+                ("<table><thead><tr>", "th", "</tr></thead><tbody>\n")
             } else {
-                out.push_str("<tr>");
-                for c in &cells {
-                    out.push_str(&format!("<td>{}</td>", format_inline_html(c)));
-                }
-                out.push_str("</tr>\n");
+                ("<tr>", "td", "</tr>\n")
+            };
+            out.push_str(open);
+            for c in &cells {
+                out.push_str(&format!("<{cell_tag}>{}</{cell_tag}>", format_inline_html(c)));
             }
+            out.push_str(close);
             continue;
         } else {
             close_table(&mut out, &mut in_table);
         }
 
-        if let Some(h) = t.strip_prefix("#### ") {
+        if let Some((tag, h)) = [
+            ("#### ", "h4"),
+            ("### ", "h3"),
+            ("## ", "h2"),
+            ("# ", "h1"),
+        ]
+        .iter()
+        .find_map(|(prefix, tag)| t.strip_prefix(prefix).map(|h| (*tag, h)))
+        {
             close_ul(&mut out, &mut in_ul);
-            out.push_str(&format!("<h4>{}</h4>\n", format_inline_html(h)));
-        } else if let Some(h) = t.strip_prefix("### ") {
-            close_ul(&mut out, &mut in_ul);
-            out.push_str(&format!("<h3>{}</h3>\n", format_inline_html(h)));
-        } else if let Some(h) = t.strip_prefix("## ") {
-            close_ul(&mut out, &mut in_ul);
-            out.push_str(&format!("<h2>{}</h2>\n", format_inline_html(h)));
-        } else if let Some(h) = t.strip_prefix("# ") {
-            close_ul(&mut out, &mut in_ul);
-            out.push_str(&format!("<h1>{}</h1>\n", format_inline_html(h)));
+            out.push_str(&format!("<{tag}>{}</{tag}>\n", format_inline_html(h)));
         } else if let Some(q) = t.strip_prefix("> ") {
             close_ul(&mut out, &mut in_ul);
             out.push_str(&format!("<blockquote>{}</blockquote>\n", format_inline_html(q)));

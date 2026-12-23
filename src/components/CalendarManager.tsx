@@ -1,12 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Calendar, Clock, Globe, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import type { CalendarDef } from "../types";
-
-function parseOptionalInt(raw: string): number | null {
-  if (raw.trim() === "") return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? Math.trunc(n) : null;
-}
+import { parseOptionalInt } from "../utils/continuity";
 
 interface CalendarManagerProps {
   calendars: CalendarDef[];
