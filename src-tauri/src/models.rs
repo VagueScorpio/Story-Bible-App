@@ -310,97 +310,32 @@ pub struct AssetCleanupResult {
 }
 
 pub fn default_categories() -> Vec<CategoryDef> {
-    vec![
-        CategoryDef {
-            id: "characters".to_string(),
-            name: "Characters".to_string(),
-            color: "#6366f1".to_string(),
-            icon: "users".to_string(),
+    const DEFAULTS: &[(&str, &str, &str, &str, &[&str])] = &[
+        (
+            "characters",
+            "Characters",
+            "#6366f1",
+            "users",
+            &["Role", "Affiliation", "Species / Ancestry", "Occupation", "Appearance", "Motivation"],
+        ),
+        ("events", "Events", "#f59e0b", "calendar", &["Location", "Key Outcome", "Catalyst"]),
+        ("places", "Places", "#10b981", "map-pin", &["Region", "Climate", "Population", "Government"]),
+        ("factions", "Factions", "#ef4444", "shield", &["Leader", "Headquarters", "Ideology", "Resources"]),
+        ("items", "Items", "#ec4899", "sword", &["Origin", "Current Owner", "Properties"]),
+        ("lore", "Lore", "#8b5cf6", "book-open", &["Domain", "Era of Origin", "Known Myths"]),
+        ("plot-arcs", "Plot Arcs", "#06b6d4", "git-branch", &["Act / Book", "Central Conflict", "Resolution Status"]),
+    ];
+    DEFAULTS
+        .iter()
+        .map(|(id, name, color, icon, fields)| CategoryDef {
+            id: (*id).to_string(),
+            name: (*name).to_string(),
+            color: (*color).to_string(),
+            icon: (*icon).to_string(),
             built_in: true,
-            default_fields: vec![
-                "Role".into(),
-                "Affiliation".into(),
-                "Species / Ancestry".into(),
-                "Occupation".into(),
-                "Appearance".into(),
-                "Motivation".into(),
-            ],
-        },
-        CategoryDef {
-            id: "events".to_string(),
-            name: "Events".to_string(),
-            color: "#f59e0b".to_string(),
-            icon: "calendar".to_string(),
-            built_in: true,
-            default_fields: vec![
-                "Location".into(),
-                "Key Outcome".into(),
-                "Catalyst".into(),
-            ],
-        },
-        CategoryDef {
-            id: "places".to_string(),
-            name: "Places".to_string(),
-            color: "#10b981".to_string(),
-            icon: "map-pin".to_string(),
-            built_in: true,
-            default_fields: vec![
-                "Region".into(),
-                "Climate".into(),
-                "Population".into(),
-                "Government".into(),
-            ],
-        },
-        CategoryDef {
-            id: "factions".to_string(),
-            name: "Factions".to_string(),
-            color: "#ef4444".to_string(),
-            icon: "shield".to_string(),
-            built_in: true,
-            default_fields: vec![
-                "Leader".into(),
-                "Headquarters".into(),
-                "Ideology".into(),
-                "Resources".into(),
-            ],
-        },
-        CategoryDef {
-            id: "items".to_string(),
-            name: "Items".to_string(),
-            color: "#ec4899".to_string(),
-            icon: "sword".to_string(),
-            built_in: true,
-            default_fields: vec![
-                "Origin".into(),
-                "Current Owner".into(),
-                "Properties".into(),
-            ],
-        },
-        CategoryDef {
-            id: "lore".to_string(),
-            name: "Lore".to_string(),
-            icon: "book-open".to_string(),
-            color: "#8b5cf6".to_string(),
-            built_in: true,
-            default_fields: vec![
-                "Domain".into(),
-                "Era of Origin".into(),
-                "Known Myths".into(),
-            ],
-        },
-        CategoryDef {
-            id: "plot-arcs".to_string(),
-            name: "Plot Arcs".to_string(),
-            color: "#06b6d4".to_string(),
-            icon: "git-branch".to_string(),
-            built_in: true,
-            default_fields: vec![
-                "Act / Book".into(),
-                "Central Conflict".into(),
-                "Resolution Status".into(),
-            ],
-        },
-    ]
+            default_fields: fields.iter().map(|s| (*s).to_string()).collect(),
+        })
+        .collect()
 }
 
 pub fn default_gregorian_calendar() -> CalendarDef {
