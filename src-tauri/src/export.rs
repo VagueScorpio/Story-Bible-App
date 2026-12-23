@@ -1208,6 +1208,36 @@ fn export_xlsx(
         .map_err(|e| format!("Failed to generate XLSX workbook: {}", e))
 }
 
+fn init_sheet<'a>(
+    workbook: &'a mut Workbook,
+    raw_name: &str,
+    used_names: Option<&mut HashSet<String>>,
+    columns: &[(&str, f64)],
+    header_fmt: &Format,
+) -> Result<&'a mut rust_xlsxwriter::Worksheet, XlsxError> {
+    let sheet = workbook.add_worksheet();
+    let name = match used_names {
+        Some(used) => sanitize_sheet_name(raw_name, used),
+        None => raw_name.to_string(),
+    };
+    sheet.set_name(&name)?;
+    for (c, (h, w)) in columns.iter().enumerate() {
+        sheet.write_string_with_format(0, c as u16, *h, header_fmt)?;
+        sheet.set_column_width(c as u16, *w)?;
+    }
+    Ok(sheet)
+}
+
+fn finish_sheet(
+    sheet: &mut rust_xlsxwriter::Worksheet,
+    row_count: usize,
+    col_count: usize,
+) -> Result<(), XlsxError> {
+    sheet.set_freeze_panes(1, 0)?;
+    sheet.autofilter(0, 0, row_count.max(1) as u32, (col_count - 1) as u16)?;
+    Ok(())
+}
+
 fn export_xlsx_inner(
     output_path: &Path,
     data: &PreparedExportData,
@@ -1226,32 +1256,23 @@ fn export_xlsx_inner(
     let bold_fmt = Format::new().set_bold().set_align(FormatAlign::Top);
 
     if excel_mode == "flat_table" {
-        let sheet = workbook.add_worksheet();
-        sheet.set_name("Story Bible Entries")?;
-
-        let headers = [
-            "ID",
-            "Title",
-            "Category",
-            "Character Tier",
-            "Calendar",
-            "Year",
-            "Display Date",
-            "Time Elapsed",
-            "Tags",
-            "Summary",
-            "Custom Fields",
-            "Links",
-            "Attachments",
-            "Updated At",
+        let cols = [
+            ("ID", 18.0),
+            ("Title", 28.0),
+            ("Category", 16.0),
+            ("Character Tier", 14.0),
+            ("Calendar", 20.0),
+            ("Year", 10.0),
+            ("Display Date", 22.0),
+            ("Time Elapsed", 20.0),
+            ("Tags", 22.0),
+            ("Summary", 38.0),
+            ("Custom Fields", 42.0),
+            ("Links", 10.0),
+            ("Attachments", 12.0),
+            ("Updated At", 22.0),
         ];
-        let widths = [
-            18.0, 28.0, 16.0, 14.0, 20.0, 10.0, 22.0, 20.0, 22.0, 38.0, 42.0, 10.0, 12.0, 22.0,
-        ];
-        for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-            sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
-            sheet.set_column_width(c as u16, *w)?;
-        }
+        let sheet = init_sheet(&mut workbook, "Story Bible Entries", None, &cols, &header_fmt)?;
 
         for (i, e) in data.entries.iter().enumerate() {
             let r = (i + 1) as u32;
@@ -1267,13 +1288,7 @@ fn export_xlsx_inner(
             write_excel_str(sheet, r, 7, &e.time_elapsed, &cell_fmt)?;
             write_excel_str(sheet, r, 8, &e.tags.join(", "), &cell_fmt)?;
             write_excel_str(sheet, r, 9, &e.summary, &cell_fmt)?;
-            write_excel_str(
-                sheet,
-                r,
-                10,
-                &format_custom_fields_inline(&e.custom_fields),
-                &cell_fmt,
-            )?;
+            write_excel_str(sheet, r, 10, &format_custom_fields_inline(&e.custom_fields), &cell_fmt)?;
             sheet.write_number_with_format(
                 r,
                 11,
@@ -1283,24 +1298,15 @@ fn export_xlsx_inner(
             sheet.write_number_with_format(r, 12, e.attachments.len() as f64, &cell_fmt)?;
             write_excel_str(sheet, r, 13, &e.updated_at, &cell_fmt)?;
         }
-
-        sheet.set_freeze_panes(1, 0)?;
-        let last_row = data.entries.len().max(1) as u32;
-        sheet.autofilter(0, 0, last_row, (headers.len() - 1) as u16)?;
+        finish_sheet(sheet, data.entries.len(), cols.len())?;
     } else {
         // Multi-tab workbook
         let mut used_names = HashSet::new();
 
         // 1. Overview Sheet
         {
-            let sheet = workbook.add_worksheet();
-            let name = sanitize_sheet_name("Overview", &mut used_names);
-            sheet.set_name(&name)?;
-            sheet.set_column_width(0, 22.0)?;
-            sheet.set_column_width(1, 56.0)?;
-
-            sheet.write_string_with_format(0, 0, "Field", &header_fmt)?;
-            sheet.write_string_with_format(0, 1, "Value", &header_fmt)?;
+            let cols = [("Field", 22.0), ("Value", 56.0)];
+            let sheet = init_sheet(&mut workbook, "Overview", Some(&mut used_names), &cols, &header_fmt)?;
             let overview_rows = [
                 ("Project Title", data.meta.title.clone()),
                 ("Author", data.meta.author.clone()),
@@ -1319,25 +1325,18 @@ fn export_xlsx_inner(
 
         // 2. Characters Sheet
         {
-            let sheet = workbook.add_worksheet();
-            let name = sanitize_sheet_name("Characters", &mut used_names);
-            sheet.set_name(&name)?;
-            let headers = [
-                "Title",
-                "Tier",
-                "Calendar",
-                "Birth Year",
-                "Death Year",
-                "Tags",
-                "Summary",
-                "Custom Fields",
-                "Relationships",
+            let cols = [
+                ("Title", 26.0),
+                ("Tier", 14.0),
+                ("Calendar", 20.0),
+                ("Birth Year", 12.0),
+                ("Death Year", 12.0),
+                ("Tags", 22.0),
+                ("Summary", 38.0),
+                ("Custom Fields", 40.0),
+                ("Relationships", 36.0),
             ];
-            let widths = [26.0, 14.0, 20.0, 12.0, 12.0, 22.0, 38.0, 40.0, 36.0];
-            for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-                sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
-                sheet.set_column_width(c as u16, *w)?;
-            }
+            let sheet = init_sheet(&mut workbook, "Characters", Some(&mut used_names), &cols, &header_fmt)?;
             for (i, e) in data.characters.iter().enumerate() {
                 let r = (i + 1) as u32;
                 write_excel_str(sheet, r, 0, &e.title, &bold_fmt)?;
@@ -1351,56 +1350,33 @@ fn export_xlsx_inner(
                 }
                 write_excel_str(sheet, r, 5, &e.tags.join(", "), &cell_fmt)?;
                 write_excel_str(sheet, r, 6, &e.summary, &cell_fmt)?;
-                write_excel_str(
-                    sheet,
-                    r,
-                    7,
-                    &format_custom_fields_inline(&e.custom_fields),
-                    &cell_fmt,
-                )?;
+                write_excel_str(sheet, r, 7, &format_custom_fields_inline(&e.custom_fields), &cell_fmt)?;
                 let rel_summary = e
                     .outgoing_links
                     .iter()
                     .map(|l| format!("{} -> {}", l.label, l.other_title))
-                    .chain(
-                        e.incoming_links
-                            .iter()
-                            .map(|l| format!("{} <- {}", l.label, l.other_title)),
-                    )
+                    .chain(e.incoming_links.iter().map(|l| format!("{} <- {}", l.label, l.other_title)))
                     .collect::<Vec<_>>()
                     .join("; ");
                 write_excel_str(sheet, r, 8, &rel_summary, &cell_fmt)?;
             }
-            sheet.set_freeze_panes(1, 0)?;
-            sheet.autofilter(
-                0,
-                0,
-                data.characters.len().max(1) as u32,
-                (headers.len() - 1) as u16,
-            )?;
+            finish_sheet(sheet, data.characters.len(), cols.len())?;
         }
 
         // 3. Timeline Sheet
         {
-            let sheet = workbook.add_worksheet();
-            let name = sanitize_sheet_name("Timeline", &mut used_names);
-            sheet.set_name(&name)?;
-            let headers = [
-                "Event",
-                "Calendar",
-                "Year",
-                "Display Date",
-                "Time Elapsed",
-                "Characters & Ages",
-                "Continuity Warnings",
-                "Summary",
-                "Custom Fields",
+            let cols = [
+                ("Event", 28.0),
+                ("Calendar", 20.0),
+                ("Year", 10.0),
+                ("Display Date", 22.0),
+                ("Time Elapsed", 20.0),
+                ("Characters & Ages", 32.0),
+                ("Continuity Warnings", 36.0),
+                ("Summary", 38.0),
+                ("Custom Fields", 36.0),
             ];
-            let widths = [28.0, 20.0, 10.0, 22.0, 20.0, 32.0, 36.0, 38.0, 36.0];
-            for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-                sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
-                sheet.set_column_width(c as u16, *w)?;
-            }
+            let sheet = init_sheet(&mut workbook, "Timeline", Some(&mut used_names), &cols, &header_fmt)?;
             for (i, ev) in data.events_chronological.iter().enumerate() {
                 let r = (i + 1) as u32;
                 write_excel_str(sheet, r, 0, &ev.title, &bold_fmt)?;
@@ -1425,21 +1401,9 @@ fn export_xlsx_inner(
                 write_excel_str(sheet, r, 5, &ages, &cell_fmt)?;
                 write_excel_str(sheet, r, 6, &warnings, &cell_fmt)?;
                 write_excel_str(sheet, r, 7, &ev.summary, &cell_fmt)?;
-                write_excel_str(
-                    sheet,
-                    r,
-                    8,
-                    &format_custom_fields_inline(&ev.custom_fields),
-                    &cell_fmt,
-                )?;
+                write_excel_str(sheet, r, 8, &format_custom_fields_inline(&ev.custom_fields), &cell_fmt)?;
             }
-            sheet.set_freeze_panes(1, 0)?;
-            sheet.autofilter(
-                0,
-                0,
-                data.events_chronological.len().max(1) as u32,
-                (headers.len() - 1) as u16,
-            )?;
+            finish_sheet(sheet, data.events_chronological.len(), cols.len())?;
         }
 
         // 4. Category sheets for Places, Factions, Items, Lore, Plot Arcs, Custom Categories
@@ -1447,58 +1411,39 @@ fn export_xlsx_inner(
             if group.id == "characters" || group.id == "events" {
                 continue;
             }
-            let sheet = workbook.add_worksheet();
-            let name = sanitize_sheet_name(&group.name, &mut used_names);
-            sheet.set_name(&name)?;
-            let headers = ["Title", "Tags", "Summary", "Custom Fields", "Notes", "Updated At"];
-            let widths = [28.0, 22.0, 38.0, 42.0, 48.0, 22.0];
-            for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-                sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
-                sheet.set_column_width(c as u16, *w)?;
-            }
+            let cols = [
+                ("Title", 28.0),
+                ("Tags", 22.0),
+                ("Summary", 38.0),
+                ("Custom Fields", 42.0),
+                ("Notes", 48.0),
+                ("Updated At", 22.0),
+            ];
+            let sheet = init_sheet(&mut workbook, &group.name, Some(&mut used_names), &cols, &header_fmt)?;
             for (i, e) in group.entries.iter().enumerate() {
                 let r = (i + 1) as u32;
                 write_excel_str(sheet, r, 0, &e.title, &bold_fmt)?;
                 write_excel_str(sheet, r, 1, &e.tags.join(", "), &cell_fmt)?;
                 write_excel_str(sheet, r, 2, &e.summary, &cell_fmt)?;
-                write_excel_str(
-                    sheet,
-                    r,
-                    3,
-                    &format_custom_fields_inline(&e.custom_fields),
-                    &cell_fmt,
-                )?;
+                write_excel_str(sheet, r, 3, &format_custom_fields_inline(&e.custom_fields), &cell_fmt)?;
                 write_excel_str(sheet, r, 4, &e.body, &cell_fmt)?;
                 write_excel_str(sheet, r, 5, &e.updated_at, &cell_fmt)?;
             }
-            sheet.set_freeze_panes(1, 0)?;
-            sheet.autofilter(
-                0,
-                0,
-                group.entries.len().max(1) as u32,
-                (headers.len() - 1) as u16,
-            )?;
+            finish_sheet(sheet, group.entries.len(), cols.len())?;
         }
 
         // 5. Relationships Sheet
         {
-            let sheet = workbook.add_worksheet();
-            let name = sanitize_sheet_name("Relationships", &mut used_names);
-            sheet.set_name(&name)?;
-            let headers = [
-                "Source Entry",
-                "Source Category",
-                "Forward Label",
-                "Target Entry",
-                "Target Category",
-                "Reverse Label",
-                "Notes",
+            let cols = [
+                ("Source Entry", 26.0),
+                ("Source Category", 16.0),
+                ("Forward Label", 20.0),
+                ("Target Entry", 26.0),
+                ("Target Category", 16.0),
+                ("Reverse Label", 20.0),
+                ("Notes", 36.0),
             ];
-            let widths = [26.0, 16.0, 20.0, 26.0, 16.0, 20.0, 36.0];
-            for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-                sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
-                sheet.set_column_width(c as u16, *w)?;
-            }
+            let sheet = init_sheet(&mut workbook, "Relationships", Some(&mut used_names), &cols, &header_fmt)?;
             for (i, l) in data.links.iter().enumerate() {
                 let r = (i + 1) as u32;
                 write_excel_str(sheet, r, 0, &l.source_title, &bold_fmt)?;
@@ -1509,13 +1454,7 @@ fn export_xlsx_inner(
                 write_excel_str(sheet, r, 5, &l.reverse_label, &cell_fmt)?;
                 write_excel_str(sheet, r, 6, &l.notes, &cell_fmt)?;
             }
-            sheet.set_freeze_panes(1, 0)?;
-            sheet.autofilter(
-                0,
-                0,
-                data.links.len().max(1) as u32,
-                (headers.len() - 1) as u16,
-            )?;
+            finish_sheet(sheet, data.links.len(), cols.len())?;
         }
     }
 
