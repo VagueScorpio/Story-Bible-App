@@ -24,8 +24,10 @@ import { api } from "../api";
 import type {
   CalendarDef,
   CategoryDef,
+  CharacterLifespan,
   CharacterTier,
   Entry,
+  EntryDate,
   LinkItem,
   MediaAttachment,
 } from "../types";
@@ -351,25 +353,37 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
     }));
   };
 
-  const ensureDate = () =>
-    draft.date ?? {
-      calendar_id: calendars[0]?.id ?? "gregorian",
-      era_id: null,
-      year: null,
-      month: null,
-      day: null,
-      display_text: "",
-      time_elapsed: "",
-    };
+  const patchDate = (patch: Partial<EntryDate>) =>
+    updateDraft((prev) => ({
+      ...prev,
+      date: {
+        ...(prev.date ?? {
+          calendar_id: calendars[0]?.id ?? "gregorian",
+          era_id: null,
+          year: null,
+          month: null,
+          day: null,
+          display_text: "",
+          time_elapsed: "",
+        }),
+        ...patch,
+      },
+    }));
 
-  const ensureLifespan = () =>
-    draft.lifespan ?? {
-      calendar_id: calendars[0]?.id ?? "gregorian",
-      birth_year: null,
-      death_year: null,
-      birth_display: "",
-      death_display: "",
-    };
+  const patchLifespan = (patch: Partial<CharacterLifespan>) =>
+    updateDraft((prev) => ({
+      ...prev,
+      lifespan: {
+        ...(prev.lifespan ?? {
+          calendar_id: calendars[0]?.id ?? "gregorian",
+          birth_year: null,
+          death_year: null,
+          birth_display: "",
+          death_display: "",
+        }),
+        ...patch,
+      },
+    }));
 
   const previewHtml = useMemo(
     () => renderMarkdownToHtml(draft.body),
@@ -577,13 +591,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 </label>
                 <select
                   value={draft.lifespan?.calendar_id ?? calendars[0]?.id ?? "gregorian"}
-                  onChange={(e) => {
-                    const base = ensureLifespan();
-                    updateDraft((p) => ({
-                      ...p,
-                      lifespan: { ...base, calendar_id: e.target.value },
-                    }));
-                  }}
+                  onChange={(e) => patchLifespan({ calendar_id: e.target.value })}
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-200"
                 >
                   {calendars.map((c) => (
@@ -600,16 +608,9 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 <input
                   type="number"
                   value={draft.lifespan?.birth_year ?? ""}
-                  onChange={(e) => {
-                    const base = ensureLifespan();
-                    updateDraft((p) => ({
-                      ...p,
-                      lifespan: {
-                        ...base,
-                        birth_year: parseOptionalInt(e.target.value),
-                      },
-                    }));
-                  }}
+                  onChange={(e) =>
+                    patchLifespan({ birth_year: parseOptionalInt(e.target.value) })
+                  }
                   placeholder="e.g. 274 or -44"
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
                 />
@@ -621,16 +622,9 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 <input
                   type="number"
                   value={draft.lifespan?.death_year ?? ""}
-                  onChange={(e) => {
-                    const base = ensureLifespan();
-                    updateDraft((p) => ({
-                      ...p,
-                      lifespan: {
-                        ...base,
-                        death_year: parseOptionalInt(e.target.value),
-                      },
-                    }));
-                  }}
+                  onChange={(e) =>
+                    patchLifespan({ death_year: parseOptionalInt(e.target.value) })
+                  }
                   placeholder="Leave blank if alive"
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
                 />
@@ -642,13 +636,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 <input
                   type="text"
                   value={draft.lifespan?.birth_display ?? ""}
-                  onChange={(e) => {
-                    const base = ensureLifespan();
-                    updateDraft((p) => ({
-                      ...p,
-                      lifespan: { ...base, birth_display: e.target.value },
-                    }));
-                  }}
+                  onChange={(e) => patchLifespan({ birth_display: e.target.value })}
                   placeholder="e.g. Spring 274 AE"
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
                 />
@@ -660,13 +648,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 <input
                   type="text"
                   value={draft.lifespan?.death_display ?? ""}
-                  onChange={(e) => {
-                    const base = ensureLifespan();
-                    updateDraft((p) => ({
-                      ...p,
-                      lifespan: { ...base, death_display: e.target.value },
-                    }));
-                  }}
+                  onChange={(e) => patchLifespan({ death_display: e.target.value })}
                   placeholder="Optional"
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
                 />
@@ -692,13 +674,9 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 <label className="block text-[11px] text-zinc-400 mb-1">Calendar</label>
                 <select
                   value={draft.date?.calendar_id ?? calendars[0]?.id ?? "gregorian"}
-                  onChange={(e) => {
-                    const base = ensureDate();
-                    updateDraft((p) => ({
-                      ...p,
-                      date: { ...base, calendar_id: e.target.value, era_id: null },
-                    }));
-                  }}
+                  onChange={(e) =>
+                    patchDate({ calendar_id: e.target.value, era_id: null })
+                  }
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-200"
                 >
                   {calendars.map((c) => (
@@ -713,13 +691,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 <label className="block text-[11px] text-zinc-400 mb-1">Era</label>
                 <select
                   value={draft.date?.era_id ?? ""}
-                  onChange={(e) => {
-                    const base = ensureDate();
-                    updateDraft((p) => ({
-                      ...p,
-                      date: { ...base, era_id: e.target.value || null },
-                    }));
-                  }}
+                  onChange={(e) => patchDate({ era_id: e.target.value || null })}
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-200"
                 >
                   <option value="">Auto / None</option>
@@ -736,16 +708,9 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 <input
                   type="number"
                   value={draft.date?.year ?? ""}
-                  onChange={(e) => {
-                    const base = ensureDate();
-                    updateDraft((p) => ({
-                      ...p,
-                      date: {
-                        ...base,
-                        year: parseOptionalInt(e.target.value),
-                      },
-                    }));
-                  }}
+                  onChange={(e) =>
+                    patchDate({ year: parseOptionalInt(e.target.value) })
+                  }
                   placeholder="e.g. 302 or -44"
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
                 />
@@ -758,16 +723,9 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                   min={1}
                   max={selectedCalendar?.months.length || 99}
                   value={draft.date?.month ?? ""}
-                  onChange={(e) => {
-                    const base = ensureDate();
-                    updateDraft((p) => ({
-                      ...p,
-                      date: {
-                        ...base,
-                        month: parseOptionalInt(e.target.value),
-                      },
-                    }));
-                  }}
+                  onChange={(e) =>
+                    patchDate({ month: parseOptionalInt(e.target.value) })
+                  }
                   placeholder="1-12"
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
                 />
@@ -779,16 +737,9 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                   type="number"
                   min={1}
                   value={draft.date?.day ?? ""}
-                  onChange={(e) => {
-                    const base = ensureDate();
-                    updateDraft((p) => ({
-                      ...p,
-                      date: {
-                        ...base,
-                        day: parseOptionalInt(e.target.value),
-                      },
-                    }));
-                  }}
+                  onChange={(e) =>
+                    patchDate({ day: parseOptionalInt(e.target.value) })
+                  }
                   placeholder="1-31"
                   className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
                 />
@@ -803,13 +754,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 <input
                   type="text"
                   value={draft.date?.display_text ?? ""}
-                  onChange={(e) => {
-                    const base = ensureDate();
-                    updateDraft((p) => ({
-                      ...p,
-                      date: { ...base, display_text: e.target.value },
-                    }));
-                  }}
+                  onChange={(e) => patchDate({ display_text: e.target.value })}
                   placeholder='e.g. "Late Autumn, 302 AE" or "Circa 44 BCE"'
                   className="w-full px-3 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-100"
                 />
@@ -821,13 +766,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 <input
                   type="text"
                   value={draft.date?.time_elapsed ?? ""}
-                  onChange={(e) => {
-                    const base = ensureDate();
-                    updateDraft((p) => ({
-                      ...p,
-                      date: { ...base, time_elapsed: e.target.value },
-                    }));
-                  }}
+                  onChange={(e) => patchDate({ time_elapsed: e.target.value })}
                   placeholder='e.g. "3 days later", "Two winters after the siege"'
                   className="w-full px-3 py-1.5 text-xs rounded-lg bg-zinc-950 border border-amber-800/60 text-amber-100 placeholder-zinc-500 focus:outline-none focus:border-amber-500"
                 />
