@@ -52,6 +52,14 @@ const LINK_PRESETS = [
 
 const TIERS: CharacterTier[] = ["Main", "Secondary", "Peripheral"];
 
+const MD_TOOLBAR_ACTIONS = [
+  { label: "H2", snippet: "## Section Heading", extraClass: "font-semibold" },
+  { label: "B", snippet: "**Bold text**", extraClass: "font-bold" },
+  { label: "I", snippet: "*Italic text*", extraClass: "italic" },
+  { label: "• List", snippet: "- List item", extraClass: "" },
+  { label: "Quote", snippet: "> Blockquote", extraClass: "" },
+] as const;
+
 type TiffPreviewState =
   | { status: "loading" }
   | { status: "ok"; src: string }
@@ -874,41 +882,16 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
         <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 overflow-hidden">
           <div className="px-3.5 py-2 border-b border-zinc-800 bg-zinc-900/90 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet("## Section Heading")}
-                className="px-2 py-1 text-[11px] rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 font-semibold"
-              >
-                H2
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet("**Bold text**")}
-                className="px-2 py-1 text-[11px] rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 font-bold"
-              >
-                B
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet("*Italic text*")}
-                className="px-2 py-1 text-[11px] rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 italic"
-              >
-                I
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet("- List item")}
-                className="px-2 py-1 text-[11px] rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800"
-              >
-                • List
-              </button>
-              <button
-                type="button"
-                onClick={() => insertMarkdownSnippet("> Blockquote")}
-                className="px-2 py-1 text-[11px] rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800"
-              >
-                Quote
-              </button>
+              {MD_TOOLBAR_ACTIONS.map(({ label, snippet, extraClass }) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => insertMarkdownSnippet(snippet)}
+                  className={`px-2 py-1 text-[11px] rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 ${extraClass}`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
 
             <div className="flex items-center bg-zinc-950 rounded-lg p-0.5 border border-zinc-800">
