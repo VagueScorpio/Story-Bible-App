@@ -1,13 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Cursor;
 use std::path::Path;
 
 use base64::Engine;
 use docx_rs::{
     AlignmentType, Docx, Paragraph, Pic, Run, Table, TableCell, TableRow, WidthType,
 };
-use image::ImageFormat;
 use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook, Worksheet, XlsxError};
 use serde::Serialize;
 use tera::{Context, Tera};
@@ -17,8 +15,8 @@ use crate::models::{
 };
 use crate::portable::write_text_lf;
 use crate::storage::{
-    load_all_entries, load_all_templates, read_calendars, read_links, read_project_meta,
-    resolve_safe_project_subpath,
+    load_all_entries, load_all_templates, load_asset_as_png_bytes, read_calendars, read_links,
+    read_project_meta,
 };
 
 const EXCEL_MAX_CELL_CHARS: usize = 32_767;
@@ -694,7 +692,7 @@ fn render_print_html_from_data(
         for entry in &data.entries {
             for att in &entry.attachments {
                 if (att.media_type == "image" || att.media_type == "tiff")
-                    && let Ok(png_bytes) = load_image_as_png_bytes(project_path, &att.path, 900)
+                    && let Ok((png_bytes, _, _)) = load_asset_as_png_bytes(project_path, &att.path, 900)
                 {
                     let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
                     items.push(format!(
@@ -838,25 +836,6 @@ pub fn run_export(project_path: &Path, req: &ExportRequest) -> Result<ExportResu
             req.output_path
         ),
     })
-}
-
-fn load_image_as_png_bytes(
-    project_path: &Path,
-    rel_path: &str,
-    max_dim: u32,
-) -> Result<Vec<u8>, String> {
-    let abs = resolve_safe_project_subpath(project_path, rel_path, Some("assets/"))?;
-    let img = image::open(&abs).map_err(|e| format!("Image open error: {}", e))?;
-    let resized = if img.width() > max_dim || img.height() > max_dim {
-        img.thumbnail(max_dim, max_dim)
-    } else {
-        img
-    };
-    let mut cursor = Cursor::new(Vec::new());
-    resized
-        .write_to(&mut cursor, ImageFormat::Png)
-        .map_err(|e| format!("PNG encode error: {}", e))?;
-    Ok(cursor.into_inner())
 }
 
 fn docx_styled_para(
@@ -1074,9 +1053,10 @@ fn export_docx(
             if include_images {
                 for att in &entry.attachments {
                     if (att.media_type == "image" || att.media_type == "tiff")
-                        && let Ok(png_bytes) = load_image_as_png_bytes(project_path, &att.path, 1000)
+                        && let Ok((png_bytes, w, h)) =
+                            load_asset_as_png_bytes(project_path, &att.path, 1000)
                     {
-                        let (w_emu, h_emu) = compute_docx_emu_size(&png_bytes, 460);
+                        let (w_emu, h_emu) = compute_docx_emu_size(w, h, 460);
                         let pic = Pic::new(&png_bytes).size(w_emu, h_emu);
                         docx = docx.add_paragraph(
                             Paragraph::new().add_run(Run::new().add_image(pic)),
@@ -1103,22 +1083,16 @@ fn export_docx(
     Ok(())
 }
 
-fn compute_docx_emu_size(png_bytes: &[u8], max_px_width: u32) -> (u32, u32) {
-    if let Ok(img) = image::load_from_memory(png_bytes) {
-        let w = img.width().max(1);
-        let h = img.height().max(1);
-        let scale = if w > max_px_width {
-            max_px_width as f64 / w as f64
-        } else {
-            1.0
-        };
-        let target_w = ((w as f64 * scale) as u32).max(60);
-        let target_h = ((h as f64 * scale) as u32).max(40);
-        // 1 px at 96 DPI = 9525 EMU
-        (target_w * 9525, target_h * 9525)
+fn compute_docx_emu_size(w: u32, h: u32, max_px_width: u32) -> (u32, u32) {
+    let scale = if w > max_px_width {
+        max_px_width as f64 / w as f64
     } else {
-        (400 * 9525, 300 * 9525)
-    }
+        1.0
+    };
+    let target_w = ((w as f64 * scale) as u32).max(60);
+    let target_h = ((h as f64 * scale) as u32).max(40);
+    // 1 px at 96 DPI = 9525 EMU
+    (target_w * 9525, target_h * 9525)
 }
 
 fn sanitize_sheet_name(name: &str, used: &mut HashSet<String>) -> String {

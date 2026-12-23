@@ -669,33 +669,43 @@ pub fn import_media_asset(project_path: &Path, source_file: &str) -> Result<Medi
     })
 }
 
+/// Load an image asset inside `assets/`, resize to `max_dim` if needed, and encode as PNG.
+/// Returns `(png_bytes, width, height)`.
+pub fn load_asset_as_png_bytes(
+    project_path: &Path,
+    relative_asset_path: &str,
+    max_dim: u32,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let abs_path = resolve_safe_project_subpath(project_path, relative_asset_path, Some("assets/"))?;
+    if !abs_path.exists() {
+        return Err(format!("Asset not found: {}", relative_asset_path));
+    }
+
+    let img = image::open(&abs_path)
+        .map_err(|e| format!("Failed to decode image {}: {}", relative_asset_path, e))?;
+    let processed = if img.width() > max_dim || img.height() > max_dim {
+        img.thumbnail(max_dim, max_dim)
+    } else {
+        img
+    };
+    let (w, h) = (processed.width().max(1), processed.height().max(1));
+
+    let mut png_bytes = Cursor::new(Vec::new());
+    processed
+        .write_to(&mut png_bytes, ImageFormat::Png)
+        .map_err(|e| format!("Failed to encode PNG thumbnail: {}", e))?;
+    Ok((png_bytes.into_inner(), w, h))
+}
+
 /// Decode a `.tiff` / `.tif` file inside the project's `assets/` folder on the fly into a base64 PNG data URL.
 pub fn decode_tiff_to_base64_png(
     project_path: &Path,
     relative_asset_path: &str,
     max_dimension: Option<u32>,
 ) -> Result<String, String> {
-    let abs_path = resolve_safe_project_subpath(project_path, relative_asset_path, Some("assets/"))?;
-    if !abs_path.exists() {
-        return Err(format!("TIFF asset not found: {}", relative_asset_path));
-    }
-
-    let img = image::open(&abs_path)
-        .map_err(|e| format!("Failed to decode TIFF image {}: {}", relative_asset_path, e))?;
-
-    let max_dim = max_dimension.unwrap_or(960);
-    let processed = if img.width() > max_dim || img.height() > max_dim {
-        img.thumbnail(max_dim, max_dim)
-    } else {
-        img
-    };
-
-    let mut png_bytes = Cursor::new(Vec::new());
-    processed
-        .write_to(&mut png_bytes, ImageFormat::Png)
-        .map_err(|e| format!("Failed to encode PNG thumbnail: {}", e))?;
-
-    let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes.into_inner());
+    let (png_bytes, _, _) =
+        load_asset_as_png_bytes(project_path, relative_asset_path, max_dimension.unwrap_or(960))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
     Ok(format!("data:image/png;base64,{}", b64))
 }
 
