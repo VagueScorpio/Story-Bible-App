@@ -4,6 +4,8 @@ use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
 use image::ImageFormat;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 use crate::export::builtin_templates;
 use crate::models::{
@@ -257,28 +259,40 @@ pub fn ensure_project_structure(
     Ok(())
 }
 
+fn read_json<T: DeserializeOwned>(path: &Path, label: &str) -> Result<T, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {}", label, e))?;
+    serde_json::from_str(&raw).map_err(|e| format!("Failed to parse {}: {}", label, e))
+}
+
+fn read_json_or_default<T: DeserializeOwned + Default>(
+    path: &Path,
+    label: &str,
+) -> Result<T, String> {
+    if !path.exists() {
+        return Ok(T::default());
+    }
+    read_json(path, label)
+}
+
+fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T, label: &str) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|e| format!("Failed to serialize {}: {}", label, e))?;
+    write_text_lf(path, &(json + "\n"))
+}
+
 pub fn read_project_meta(project_path: &Path) -> Result<ProjectMeta, String> {
-    let raw = fs::read_to_string(project_path.join("project.json"))
-        .map_err(|e| format!("Failed to read project.json: {}", e))?;
-    serde_json::from_str(&raw).map_err(|e| format!("Failed to parse project.json: {}", e))
+    read_json(&project_path.join("project.json"), "project.json")
 }
 
 pub fn write_project_meta(project_path: &Path, meta: &ProjectMeta) -> Result<(), String> {
     let mut updated = meta.clone();
     updated.updated_at = chrono::Utc::now().to_rfc3339();
-    let json = serde_json::to_string_pretty(&updated)
-        .map_err(|e| format!("Failed to serialize project.json: {}", e))?;
-    write_text_lf(&project_path.join("project.json"), &(json + "\n"))
+    write_json(&project_path.join("project.json"), &updated, "project.json")
 }
 
 pub fn read_calendars(project_path: &Path) -> Result<Vec<CalendarDef>, String> {
-    let p = project_path.join("calendars.json");
-    if !p.exists() {
-        return Ok(vec![default_gregorian_calendar()]);
-    }
-    let raw = fs::read_to_string(&p).map_err(|e| format!("Failed to read calendars.json: {}", e))?;
     let mut list: Vec<CalendarDef> =
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse calendars.json: {}", e))?;
+        read_json_or_default(&project_path.join("calendars.json"), "calendars.json")?;
     if list.is_empty() {
         list.push(default_gregorian_calendar());
     }
@@ -286,40 +300,23 @@ pub fn read_calendars(project_path: &Path) -> Result<Vec<CalendarDef>, String> {
 }
 
 pub fn write_calendars(project_path: &Path, calendars: &[CalendarDef]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(calendars)
-        .map_err(|e| format!("Failed to serialize calendars.json: {}", e))?;
-    write_text_lf(&project_path.join("calendars.json"), &(json + "\n"))
+    write_json(&project_path.join("calendars.json"), calendars, "calendars.json")
 }
 
 pub fn read_links(project_path: &Path) -> Result<Vec<LinkItem>, String> {
-    let p = project_path.join("links.json");
-    if !p.exists() {
-        return Ok(Vec::new());
-    }
-    let raw = fs::read_to_string(&p).map_err(|e| format!("Failed to read links.json: {}", e))?;
-    serde_json::from_str(&raw).map_err(|e| format!("Failed to parse links.json: {}", e))
+    read_json_or_default(&project_path.join("links.json"), "links.json")
 }
 
 pub fn write_links(project_path: &Path, links: &[LinkItem]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(links)
-        .map_err(|e| format!("Failed to serialize links.json: {}", e))?;
-    write_text_lf(&project_path.join("links.json"), &(json + "\n"))
+    write_json(&project_path.join("links.json"), links, "links.json")
 }
 
 pub fn read_export_presets(project_path: &Path) -> Result<Vec<ExportPreset>, String> {
-    let p = project_path.join("export_presets.json");
-    if !p.exists() {
-        return Ok(Vec::new());
-    }
-    let raw =
-        fs::read_to_string(&p).map_err(|e| format!("Failed to read export_presets.json: {}", e))?;
-    serde_json::from_str(&raw).map_err(|e| format!("Failed to parse export_presets.json: {}", e))
+    read_json_or_default(&project_path.join("export_presets.json"), "export_presets.json")
 }
 
 pub fn write_export_presets(project_path: &Path, presets: &[ExportPreset]) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(presets)
-        .map_err(|e| format!("Failed to serialize export_presets.json: {}", e))?;
-    write_text_lf(&project_path.join("export_presets.json"), &(json + "\n"))
+    write_json(&project_path.join("export_presets.json"), presets, "export_presets.json")
 }
 
 pub fn is_builtin_template_id(id: &str) -> bool {
@@ -392,9 +389,7 @@ pub fn save_template(project_path: &Path, template: &ExportTemplate) -> Result<E
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed to create templates dir: {}", e))?;
     let file_path = target_dir.join(format!("{}.json", tpl.id));
-    let json = serde_json::to_string_pretty(&tpl)
-        .map_err(|e| format!("Failed to serialize template: {}", e))?;
-    write_text_lf(&file_path, &(json + "\n"))?;
+    write_json(&file_path, &tpl, "template")?;
     Ok(tpl)
 }
 
