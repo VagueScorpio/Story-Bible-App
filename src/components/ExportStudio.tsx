@@ -91,15 +91,24 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
   const isEditingBuiltIn =
     editingTpl.scope === "builtin" || BUILTIN_TEMPLATE_IDS.has(editingTpl.id);
 
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const e of entries) {
+      counts.set(e.category, (counts.get(e.category) ?? 0) + 1);
+    }
+    return counts;
+  }, [entries]);
+
   const matchedCount = useMemo(() => {
     if (selectionMode === "entries") {
       const validIds = new Set(entries.map((e) => e.id));
       return selectedEntryIds.filter((id) => validIds.has(id)).length;
     }
-    if (selectedCategories.length === 0) return 0;
-    const set = new Set(selectedCategories);
-    return entries.filter((e) => set.has(e.category)).length;
-  }, [selectionMode, selectedEntryIds, selectedCategories, entries]);
+    return selectedCategories.reduce(
+      (sum, id) => sum + (categoryCounts.get(id) ?? 0),
+      0
+    );
+  }, [selectionMode, selectedEntryIds, selectedCategories, entries, categoryCounts]);
 
   const effectiveCategories =
     selectionMode === "categories" ? selectedCategories : [];
@@ -522,9 +531,7 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                     <div className="flex flex-wrap gap-2">
                       {categories.map((cat) => {
                         const checked = selectedCategories.includes(cat.id);
-                        const count = entries.filter(
-                          (e) => e.category === cat.id
-                        ).length;
+                        const count = categoryCounts.get(cat.id) ?? 0;
                         return (
                           <button
                             key={cat.id}

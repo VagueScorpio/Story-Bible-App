@@ -7,7 +7,7 @@ edition = "2024"
 
 [lib]
 name = "story_bible_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [features]
 default = []
@@ -22,7 +22,7 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
 base64 = "0.22"
