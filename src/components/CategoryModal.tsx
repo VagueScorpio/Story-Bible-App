@@ -17,13 +17,15 @@ const PRESET_COLORS = [
 
 interface CategoryModalProps {
   existing?: CategoryDef | null;
-  onSave: (category: CategoryDef) => void;
+  existingIds: string[];
+  onSave: (category: CategoryDef, isEdit: boolean) => void;
   onDelete?: (categoryId: string) => void;
   onClose: () => void;
 }
 
 export const CategoryModal: React.FC<CategoryModalProps> = ({
   existing,
+  existingIds,
   onSave,
   onDelete,
   onClose,
@@ -45,21 +47,33 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    const slug =
-      existing?.id ??
-      name
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "");
-    onSave({
-      id: slug || `cat-${Date.now()}`,
-      name: name.trim(),
-      color,
-      icon: existing?.icon ?? "tag",
-      built_in: existing?.built_in ?? false,
-      default_fields: fields,
-    });
+    let id = existing?.id;
+    if (!id) {
+      const baseSlug =
+        name
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "") || `cat-${Date.now()}`;
+      const used = new Set(existingIds);
+      id = baseSlug;
+      let suffix = 2;
+      while (used.has(id)) {
+        id = `${baseSlug}-${suffix}`;
+        suffix += 1;
+      }
+    }
+    onSave(
+      {
+        id,
+        name: name.trim(),
+        color,
+        icon: existing?.icon ?? "tag",
+        built_in: existing?.built_in ?? false,
+        default_fields: fields,
+      },
+      Boolean(existing)
+    );
   };
 
   return (

@@ -6,6 +6,10 @@ fn main() {
     // caches, profiles, configs, and project folders remain beside the executable.
     if let Err(err) = story_bible_lib::portable::bootstrap_portable_environment() {
         eprintln!("Warning: portable bootstrapper encountered an error: {}", err);
+        story_bible_lib::portable::set_bootstrap_warning(format!(
+            "Portable folder may be read-only or inaccessible: {}",
+            err
+        ));
     }
 
     story_bible_lib::run()

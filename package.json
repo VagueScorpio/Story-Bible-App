@@ -1,7 +1,7 @@
 {
   "name": "story-bible",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,7 +13,6 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.9.0",
-    "@tauri-apps/plugin-opener": "^2",
     "lucide-react": "^1.95.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

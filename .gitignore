@@ -23,6 +23,7 @@ data/
 projects/
 runtime/
 *.AppImage
+audit/backup/
 
 # Editor directories and files
 .vscode/*

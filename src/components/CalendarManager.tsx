@@ -1,6 +1,12 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Calendar, Clock, Globe, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import type { CalendarDef } from "../types";
+
+function parseOptionalInt(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
+}
 
 interface CalendarManagerProps {
   calendars: CalendarDef[];
@@ -15,6 +21,14 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
   const [drafts, setDrafts] = useState<CalendarDef[]>(calendars);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDrafts(calendars);
+    setSelectedId((prev) =>
+      calendars.some((c) => c.id === prev) ? prev : calendars[0]?.id ?? ""
+    );
+  }, [calendars]);
 
   const selected = drafts.find((c) => c.id === selectedId) ?? drafts[0] ?? null;
 
@@ -22,6 +36,7 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
     if (!selected) return;
     setDrafts((prev) => prev.map((c) => (c.id === selected.id ? updater(c) : c)));
     setSavedMsg(null);
+    setErrorMsg(null);
   };
 
   const handleAddCalendar = () => {
@@ -63,6 +78,7 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
     setDrafts((prev) => [...prev, next]);
     setSelectedId(id);
     setSavedMsg(null);
+    setErrorMsg(null);
   };
 
   const handleDeleteCalendar = (id: string) => {
@@ -71,13 +87,17 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
     setDrafts(remaining);
     setSelectedId(remaining[0]?.id ?? "");
     setSavedMsg(null);
+    setErrorMsg(null);
   };
 
   const handleSaveAll = async () => {
     setSaving(true);
+    setErrorMsg(null);
     try {
       await onSaveCalendars(drafts);
       setSavedMsg("Calendars & custom time units saved to calendars.json");
+    } catch (err) {
+      setErrorMsg(`Failed to save calendars: ${String(err)}`);
     } finally {
       setSaving(false);
     }
@@ -142,6 +162,9 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
           </button>
           {savedMsg && (
             <p className="text-[11px] text-emerald-400 text-center mt-2">{savedMsg}</p>
+          )}
+          {errorMsg && (
+            <p className="text-[11px] text-rose-400 text-center mt-2">{errorMsg}</p>
           )}
         </div>
       </aside>
@@ -273,10 +296,7 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                           i === idx
                             ? {
                                 ...item,
-                                start_year:
-                                  e.target.value === ""
-                                    ? null
-                                    : Number(e.target.value),
+                                start_year: parseOptionalInt(e.target.value),
                               }
                             : item
                         ),
@@ -295,10 +315,7 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                           i === idx
                             ? {
                                 ...item,
-                                end_year:
-                                  e.target.value === ""
-                                    ? null
-                                    : Number(e.target.value),
+                                end_year: parseOptionalInt(e.target.value),
                               }
                             : item
                         ),
@@ -376,16 +393,17 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                     type="number"
                     min={1}
                     value={m.days}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const parsed = parseOptionalInt(e.target.value);
                       updateSelected((c) => ({
                         ...c,
                         months: c.months.map((item, i) =>
                           i === idx
-                            ? { ...item, days: Math.max(1, Number(e.target.value) || 1) }
+                            ? { ...item, days: Math.max(1, parsed ?? 1) }
                             : item
                         ),
-                      }))
-                    }
+                      }));
+                    }}
                     className="w-16 px-2 py-1 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100 text-right"
                   />
                   <span className="text-[11px] text-zinc-500">d</span>

@@ -1,20 +1,25 @@
 use std::fs;
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
 use image::ImageFormat;
 
 use crate::export::builtin_templates;
 use crate::models::{
-    default_categories, default_gregorian_calendar, CalendarDef, Entry, EntryFrontmatter,
-    ExportPreset, ExportTemplate, LinkItem, LoadedProject, MediaAttachment, ProjectMeta,
-    ProjectSummary,
+    default_categories, default_gregorian_calendar, AssetCleanupResult, CalendarDef, Entry,
+    EntryFrontmatter, ExportPreset, ExportTemplate, LinkItem, LoadedProject, MediaAttachment,
+    ProjectMeta, ProjectSummary,
 };
 use crate::portable::{
     global_templates_dir, load_app_config, portable_root_dir, projects_dir, record_recent_project,
     to_forward_slash, write_text_lf,
 };
+
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
 
 pub fn sanitize_folder_name(title: &str) -> String {
     let cleaned: String = title
@@ -26,9 +31,15 @@ pub fn sanitize_folder_name(title: &str) -> String {
             _ => c,
         })
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.').to_string();
+    let trimmed = cleaned
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_string();
     if trimmed.is_empty() {
-        "Untitled Project".to_string()
+        return "Untitled Project".to_string();
+    }
+    let stem = trimmed.split('.').next().unwrap_or(&trimmed).to_uppercase();
+    if WINDOWS_RESERVED_NAMES.contains(&stem.as_str()) {
+        format!("{}_project", trimmed)
     } else {
         trimmed
     }
@@ -54,29 +65,83 @@ pub fn slugify(input: &str) -> String {
     }
 }
 
+/// Safely resolve a relative subpath strictly contained within `project_path`.
+/// Rejects absolute paths, drive prefixes, parent directory traversals (`..`), and symlinks escaping the project root.
+pub fn resolve_safe_project_subpath(
+    project_path: &Path,
+    rel_path: &str,
+    required_prefix: Option<&str>,
+) -> Result<PathBuf, String> {
+    let normalized = rel_path.replace('\\', "/");
+    if normalized.is_empty() || normalized.starts_with('/') {
+        return Err(format!("Invalid relative path: {}", rel_path));
+    }
+
+    if let Some(prefix) = required_prefix
+        && !normalized.starts_with(prefix)
+    {
+        return Err(format!(
+            "Path must stay inside {}: {}",
+            prefix, rel_path
+        ));
+    }
+
+    let rel = Path::new(&normalized);
+    if rel.is_absolute() {
+        return Err(format!("Absolute path not permitted: {}", rel_path));
+    }
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(_) => {}
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("Path traversal not permitted: {}", rel_path));
+            }
+        }
+    }
+
+    let candidate = project_path.join(rel);
+    if candidate.exists() {
+        let canon_root = fs::canonicalize(project_path)
+            .map_err(|e| format!("Failed to canonicalize project directory: {}", e))?;
+        let canon_target = fs::canonicalize(&candidate)
+            .map_err(|e| format!("Failed to canonicalize target path: {}", e))?;
+        if !canon_target.starts_with(&canon_root) {
+            return Err(format!(
+                "Path escapes project directory: {}",
+                rel_path
+            ));
+        }
+        return Ok(canon_target);
+    }
+
+    Ok(candidate)
+}
+
 pub fn list_available_projects() -> Result<Vec<ProjectSummary>, String> {
     let mut results: Vec<ProjectSummary> = Vec::new();
     let mut seen_paths = std::collections::HashSet::new();
 
     let internal_root = projects_dir();
-    if internal_root.exists() {
-        if let Ok(read_dir) = fs::read_dir(&internal_root) {
-            for item in read_dir.flatten() {
-                let p = item.path();
-                if p.is_dir() && p.join("project.json").exists() {
-                    if let Ok(meta) = read_project_meta(&p) {
-                        let norm = to_forward_slash(&p);
-                        seen_paths.insert(norm.clone());
-                        results.push(ProjectSummary {
-                            title: meta.title,
-                            path: norm,
-                            is_internal: true,
-                            author: meta.author,
-                            description: meta.description,
-                            updated_at: meta.updated_at,
-                        });
-                    }
-                }
+    if internal_root.exists()
+        && let Ok(read_dir) = fs::read_dir(&internal_root)
+    {
+        for item in read_dir.flatten() {
+            let p = item.path();
+            if p.is_dir()
+                && p.join("project.json").exists()
+                && let Ok(meta) = read_project_meta(&p)
+            {
+                let norm = to_forward_slash(&p);
+                seen_paths.insert(norm.clone());
+                results.push(ProjectSummary {
+                    title: meta.title,
+                    path: norm,
+                    is_internal: true,
+                    author: meta.author,
+                    description: meta.description,
+                    updated_at: meta.updated_at,
+                });
             }
         }
     }
@@ -87,19 +152,20 @@ pub fn list_available_projects() -> Result<Vec<ProjectSummary>, String> {
             continue;
         }
         let p = PathBuf::from(&recent.path);
-        if p.is_dir() && p.join("project.json").exists() {
-            if let Ok(meta) = read_project_meta(&p) {
-                let norm = to_forward_slash(&p);
-                seen_paths.insert(norm.clone());
-                results.push(ProjectSummary {
-                    title: meta.title,
-                    path: norm,
-                    is_internal: false,
-                    author: meta.author,
-                    description: meta.description,
-                    updated_at: meta.updated_at,
-                });
-            }
+        if p.is_dir()
+            && p.join("project.json").exists()
+            && let Ok(meta) = read_project_meta(&p)
+        {
+            let norm = to_forward_slash(&p);
+            seen_paths.insert(norm.clone());
+            results.push(ProjectSummary {
+                title: meta.title,
+                path: norm,
+                is_internal: false,
+                author: meta.author,
+                description: meta.description,
+                updated_at: meta.updated_at,
+            });
         }
     }
 
@@ -256,6 +322,10 @@ pub fn write_export_presets(project_path: &Path, presets: &[ExportPreset]) -> Re
     write_text_lf(&project_path.join("export_presets.json"), &(json + "\n"))
 }
 
+pub fn is_builtin_template_id(id: &str) -> bool {
+    builtin_templates().iter().any(|t| t.id == id)
+}
+
 pub fn load_all_templates(project_path: &Path) -> Vec<ExportTemplate> {
     let mut templates = builtin_templates();
 
@@ -275,16 +345,22 @@ fn load_templates_from_dir(dir: &Path, scope: &str, out: &mut Vec<ExportTemplate
         let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         files.sort();
         for path in files {
-            if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                if let Ok(raw) = fs::read_to_string(&path) {
-                    if let Ok(mut tpl) = serde_json::from_str::<ExportTemplate>(&raw) {
-                        tpl.scope = scope.to_string();
-                        if let Some(existing) = out.iter_mut().find(|t| t.id == tpl.id) {
-                            *existing = tpl;
-                        } else {
-                            out.push(tpl);
-                        }
-                    }
+            if path.extension().and_then(|e| e.to_str()) == Some("json")
+                && let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(mut tpl) = serde_json::from_str::<ExportTemplate>(&raw)
+            {
+                // Never allow a custom template file to shadow a built-in template ID
+                if is_builtin_template_id(&tpl.id) {
+                    continue;
+                }
+                tpl.scope = scope.to_string();
+                if let Some(existing) = out
+                    .iter_mut()
+                    .find(|t| t.id == tpl.id && t.scope == tpl.scope)
+                {
+                    *existing = tpl;
+                } else {
+                    out.push(tpl);
                 }
             }
         }
@@ -294,9 +370,17 @@ fn load_templates_from_dir(dir: &Path, scope: &str, out: &mut Vec<ExportTemplate
 pub fn save_template(project_path: &Path, template: &ExportTemplate) -> Result<ExportTemplate, String> {
     let mut tpl = template.clone();
     if tpl.id.trim().is_empty() {
-        tpl.id = format!("{}-{}", slugify(&tpl.name), &uuid::Uuid::new_v4().to_string()[..6]);
+        tpl.id = format!(
+            "{}-{}",
+            slugify(&tpl.name),
+            &uuid::Uuid::new_v4().to_string()[..6]
+        );
     } else {
         tpl.id = slugify(&tpl.id);
+    }
+
+    if is_builtin_template_id(&tpl.id) {
+        tpl.id = format!("{}-custom", tpl.id);
     }
 
     let target_dir = if tpl.scope == "global" {
@@ -315,7 +399,7 @@ pub fn save_template(project_path: &Path, template: &ExportTemplate) -> Result<E
 }
 
 pub fn delete_template(project_path: &Path, template_id: &str, scope: &str) -> Result<(), String> {
-    if scope == "builtin" {
+    if scope == "builtin" || is_builtin_template_id(template_id) {
         return Err("Built-in templates cannot be deleted. Duplicate it to customize.".to_string());
     }
     let dir = if scope == "global" {
@@ -339,7 +423,9 @@ pub fn load_project(project_path: &Path) -> Result<LoadedProject, String> {
     let export_presets = read_export_presets(project_path)?;
     let templates = load_all_templates(project_path);
 
-    let _ = record_recent_project(&meta.title, project_path);
+    if let Err(err) = record_recent_project(&meta.title, project_path) {
+        eprintln!("Warning: could not update recent projects config: {}", err);
+    }
 
     Ok(LoadedProject {
         path: to_forward_slash(project_path),
@@ -386,35 +472,51 @@ fn collect_markdown_entries(
     Ok(())
 }
 
+/// Split YAML frontmatter (`---\n...\n---`) cleanly even when the body is empty
+/// and the file ends with `---\n` or `---`, or has a UTF-8 BOM.
+fn split_yaml_frontmatter(raw: &str) -> Option<(&str, String)> {
+    let stripped_bom = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut lines = stripped_bom.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+
+    // Track byte offsets line-by-line so YAML slicing is exact
+    let after_open = stripped_bom.find('\n')? + 1;
+    let rest = &stripped_bom[after_open..];
+    let mut offset = 0usize;
+
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed == "---" {
+            let yaml_part = &rest[..offset];
+            let body_raw = &rest[offset + line.len()..];
+            let body = body_raw.trim_start_matches('\n').to_string();
+            return Some((yaml_part, body));
+        }
+        offset += line.len();
+    }
+
+    None
+}
+
 fn parse_entry_file(project_path: &Path, file_path: &Path) -> Result<Entry, String> {
     let raw = fs::read_to_string(file_path)
         .map_err(|e| format!("Failed to read {}: {}", file_path.display(), e))?;
-    let normalized = raw.replace("\r\n", "\n");
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
 
     let rel_path = file_path
         .strip_prefix(project_path)
         .map(to_forward_slash)
         .unwrap_or_else(|_| to_forward_slash(file_path));
 
-    if let Some(rest) = normalized.strip_prefix("---\n") {
-        if let Some(end_idx) = rest.find("\n---\n") {
-            let yaml_part = &rest[..end_idx];
-            let body_part = rest[end_idx + 5..].trim_start_matches('\n').to_string();
-            let mut fm: EntryFrontmatter = serde_yaml::from_str(yaml_part)
-                .map_err(|e| format!("YAML frontmatter parse error: {}", e))?;
-            // Ensure attachment paths stay forward-slash normalized
-            for att in &mut fm.attachments {
-                att.path = att.path.replace('\\', "/");
-            }
-            return Ok(Entry::from_parts(fm, body_part, rel_path));
-        } else if let Some(yaml_part) = rest.strip_suffix("\n---") {
-            let mut fm: EntryFrontmatter = serde_yaml::from_str(yaml_part)
-                .map_err(|e| format!("YAML frontmatter parse error: {}", e))?;
-            for att in &mut fm.attachments {
-                att.path = att.path.replace('\\', "/");
-            }
-            return Ok(Entry::from_parts(fm, String::new(), rel_path));
+    if let Some((yaml_part, body_part)) = split_yaml_frontmatter(&normalized) {
+        let mut fm: EntryFrontmatter = serde_yaml_ng::from_str(yaml_part)
+            .map_err(|e| format!("YAML frontmatter parse error: {}", e))?;
+        for att in &mut fm.attachments {
+            att.path = att.path.replace('\\', "/");
         }
+        return Ok(Entry::from_parts(fm, body_part, rel_path));
     }
 
     // Fallback for raw markdown file without frontmatter
@@ -456,6 +558,8 @@ pub fn save_entry(project_path: &Path, mut entry: Entry) -> Result<Entry, String
             slugify(&entry.title),
             &uuid::Uuid::new_v4().to_string()[..8]
         );
+    } else {
+        entry.id = slugify(&entry.id);
     }
     if entry.created_at.trim().is_empty() {
         entry.created_at = now.clone();
@@ -469,32 +573,40 @@ pub fn save_entry(project_path: &Path, mut entry: Entry) -> Result<Entry, String
 
     let cat_slug = slugify(&entry.category);
     let new_rel = format!("entries/{}/{}.md", cat_slug, entry.id);
-    let new_abs = project_path.join("entries").join(&cat_slug).join(format!("{}.md", entry.id));
+    let new_abs = resolve_safe_project_subpath(project_path, &new_rel, Some("entries/"))?;
 
-    // If the entry moved categories, clean up its previous file
-    if !entry.file_path.is_empty() && entry.file_path != new_rel {
-        let old_abs = project_path.join(&entry.file_path);
-        if old_abs.exists() && old_abs != new_abs {
-            let _ = fs::remove_file(&old_abs);
+    // Resolve and validate any previous file path BEFORE modifying entry.file_path,
+    // but only delete the old file AFTER the new file is safely written!
+    let old_to_remove = if !entry.file_path.is_empty() && entry.file_path != new_rel {
+        match resolve_safe_project_subpath(project_path, &entry.file_path, Some("entries/")) {
+            Ok(old_abs) if old_abs.exists() && old_abs != new_abs => Some(old_abs),
+            _ => None,
         }
-    }
+    } else {
+        None
+    };
 
     entry.file_path = new_rel;
 
     let fm = entry.to_frontmatter();
-    let yaml = serde_yaml::to_string(&fm)
+    let yaml = serde_yaml_ng::to_string(&fm)
         .map_err(|e| format!("Failed to serialize YAML frontmatter: {}", e))?;
     let body_norm = entry.body.replace("\r\n", "\n").replace('\r', "\n");
     let content = format!("---\n{}---\n\n{}", yaml, body_norm);
 
     write_text_lf(&new_abs, &content)?;
+
+    if let Some(old_abs) = old_to_remove {
+        let _ = fs::remove_file(&old_abs);
+    }
+
     Ok(entry)
 }
 
 pub fn delete_entry(project_path: &Path, entry_id: &str) -> Result<(), String> {
     let entries = load_all_entries(project_path)?;
     if let Some(entry) = entries.into_iter().find(|e| e.id == entry_id) {
-        let abs = project_path.join(&entry.file_path);
+        let abs = resolve_safe_project_subpath(project_path, &entry.file_path, Some("entries/"))?;
         if abs.exists() {
             fs::remove_file(&abs).map_err(|e| format!("Failed to delete entry file: {}", e))?;
         }
@@ -563,17 +675,13 @@ pub fn decode_tiff_to_base64_png(
     relative_asset_path: &str,
     max_dimension: Option<u32>,
 ) -> Result<String, String> {
-    let clean_rel = relative_asset_path.replace('\\', "/");
-    if clean_rel.contains("..") {
-        return Err("Invalid asset path".to_string());
-    }
-    let abs_path = project_path.join(&clean_rel);
+    let abs_path = resolve_safe_project_subpath(project_path, relative_asset_path, Some("assets/"))?;
     if !abs_path.exists() {
-        return Err(format!("TIFF asset not found: {}", clean_rel));
+        return Err(format!("TIFF asset not found: {}", relative_asset_path));
     }
 
     let img = image::open(&abs_path)
-        .map_err(|e| format!("Failed to decode TIFF image {}: {}", clean_rel, e))?;
+        .map_err(|e| format!("Failed to decode TIFF image {}: {}", relative_asset_path, e))?;
 
     let max_dim = max_dimension.unwrap_or(960);
     let processed = if img.width() > max_dim || img.height() > max_dim {
@@ -589,4 +697,64 @@ pub fn decode_tiff_to_base64_png(
 
     let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes.into_inner());
     Ok(format!("data:image/png;base64,{}", b64))
+}
+
+/// Remove files in `assets/` that are neither listed in any entry's `attachments`
+/// nor referenced by path/filename in any entry's Markdown body.
+pub fn cleanup_unused_assets(project_path: &Path) -> Result<AssetCleanupResult, String> {
+    let assets_dir = project_path.join("assets");
+    if !assets_dir.exists() {
+        return Ok(AssetCleanupResult {
+            removed_count: 0,
+            freed_bytes: 0,
+            removed_files: Vec::new(),
+        });
+    }
+
+    let entries = load_all_entries(project_path)?;
+    let mut referenced_paths = std::collections::HashSet::new();
+    for entry in &entries {
+        for att in &entry.attachments {
+            referenced_paths.insert(att.path.replace('\\', "/"));
+        }
+    }
+
+    let mut removed_files = Vec::new();
+    let mut freed_bytes = 0u64;
+
+    let rd = fs::read_dir(&assets_dir)
+        .map_err(|e| format!("Failed to read assets directory: {}", e))?;
+    for item in rd.flatten() {
+        let path = item.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let rel = format!("assets/{}", fname);
+        if referenced_paths.contains(&rel) {
+            continue;
+        }
+        // Keep asset if any entry's Markdown body references its relative path or filename
+        let mentioned_in_body = entries
+            .iter()
+            .any(|e| e.body.contains(&rel) || e.body.contains(fname));
+        if mentioned_in_body {
+            continue;
+        }
+
+        let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        fs::remove_file(&path)
+            .map_err(|e| format!("Failed to remove unused asset {}: {}", rel, e))?;
+        freed_bytes = freed_bytes.saturating_add(size);
+        removed_files.push(rel);
+    }
+
+    removed_files.sort();
+    Ok(AssetCleanupResult {
+        removed_count: removed_files.len(),
+        freed_bytes,
+        removed_files,
+    })
 }

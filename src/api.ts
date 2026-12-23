@@ -1,7 +1,8 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppConfig,
+  AssetCleanupResult,
   CalendarDef,
   Entry,
   ExportPreset,
@@ -17,6 +18,7 @@ import type {
 
 export const api = {
   getPortableInfo: () => invoke<[string, AppConfig]>("get_portable_info"),
+  getBootstrapWarning: () => invoke<string | null>("get_bootstrap_warning"),
   listProjects: () => invoke<ProjectSummary[]>("list_projects"),
   createProject: (params: {
     title: string;
@@ -32,7 +34,6 @@ export const api = {
     }),
   openProject: (projectPath: string) =>
     invoke<LoadedProject>("open_project", { projectPath }),
-  closeProject: () => invoke<void>("close_project"),
 
   saveProjectMeta: (meta: ProjectMeta) =>
     invoke<ProjectMeta>("save_project_meta", { meta }),
@@ -49,6 +50,8 @@ export const api = {
       relativeAssetPath,
       maxDimension,
     }),
+  cleanupUnusedAssets: () =>
+    invoke<AssetCleanupResult>("cleanup_unused_assets"),
 
   saveExportPresets: (presets: ExportPreset[]) =>
     invoke<ExportPreset[]>("save_export_presets", { presets }),
@@ -58,28 +61,43 @@ export const api = {
     invoke<ExportTemplate[]>("delete_export_template", { templateId, scope }),
   previewExportTemplate: (params: {
     templateBody: string;
+    selectionMode?: string;
     selectedCategories: string[];
     selectedEntryIds: string[];
   }) =>
     invoke<string>("preview_export_template", {
       templateBody: params.templateBody,
+      selectionMode: params.selectionMode ?? null,
       selectedCategories: params.selectedCategories,
       selectedEntryIds: params.selectedEntryIds,
     }),
   renderPrintHtml: (params: {
     templateId: string;
+    selectionMode?: string;
     selectedCategories: string[];
     selectedEntryIds: string[];
     includeImages: boolean;
   }) =>
     invoke<string>("render_print_html", {
       templateId: params.templateId,
+      selectionMode: params.selectionMode ?? null,
       selectedCategories: params.selectedCategories,
       selectedEntryIds: params.selectedEntryIds,
       includeImages: params.includeImages,
     }),
   runExport: (request: ExportRequest) =>
     invoke<ExportResult>("run_export", { request }),
+
+  confirmDialog: async (
+    message: string,
+    title = "Story Bible"
+  ): Promise<boolean> => {
+    try {
+      return await ask(message, { title, kind: "warning" });
+    } catch {
+      return window.confirm(message);
+    }
+  },
 
   pickFolder: async (title: string): Promise<string | null> => {
     const selected = await open({

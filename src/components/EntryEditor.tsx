@@ -46,6 +46,17 @@ const LINK_PRESETS = [
 
 const TIERS: CharacterTier[] = ["Main", "Secondary", "Peripheral"];
 
+function parseOptionalInt(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
+}
+
+type TiffPreviewState =
+  | { status: "loading" }
+  | { status: "ok"; src: string }
+  | { status: "error"; message: string };
+
 interface EntryEditorProps {
   projectPath: string;
   entry: Entry;
@@ -53,10 +64,11 @@ interface EntryEditorProps {
   categories: CategoryDef[];
   calendars: CalendarDef[];
   links: LinkItem[];
-  onSaveEntry: (entry: Entry) => Promise<void>;
+  onSaveEntry: (entry: Entry) => Promise<Entry>;
   onDeleteEntry: (entryId: string) => Promise<void>;
   onSaveLinks: (links: LinkItem[]) => Promise<void>;
   onNavigateEntry: (entryId: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }
 
 export const EntryEditor: React.FC<EntryEditorProps> = ({
@@ -70,11 +82,14 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
   onDeleteEntry,
   onSaveLinks,
   onNavigateEntry,
+  onDirtyChange,
 }) => {
   const [draft, setDraft] = useState<Entry>(entry);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [linking, setLinking] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [editorError, setEditorError] = useState<string | null>(null);
   const [editorMode, setEditorMode] = useState<"write" | "split" | "preview">("split");
   const [tagInput, setTagInput] = useState("");
 
@@ -88,8 +103,8 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
     entry.category === "events" || entry.date != null
   );
 
-  // TIFF decoded data URLs cache
-  const [tiffPreviews, setTiffPreviews] = useState<Record<string, string>>({});
+  // TIFF decoded data URLs cache (cleared on project change)
+  const [tiffPreviews, setTiffPreviews] = useState<Record<string, TiffPreviewState>>({});
   const [lightboxSrc, setLightboxSrc] = useState<{ src: string; caption: string } | null>(null);
 
   // New bidirectional link state
@@ -99,9 +114,15 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
   const [linkNotes, setLinkNotes] = useState("");
 
   useEffect(() => {
+    setTiffPreviews({});
+  }, [projectPath]);
+
+  useEffect(() => {
     setDraft(entry);
     setDirty(false);
+    onDirtyChange(false);
     setSaveNotice(null);
+    setEditorError(null);
     setShowCharacterPanel(
       entry.category === "characters" ||
         entry.character_tier != null ||
@@ -110,39 +131,62 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
     setShowDatePanel(entry.category === "events" || entry.date != null);
   }, [entry.id]);
 
+  useEffect(() => {
+    onDirtyChange(dirty);
+  }, [dirty, onDirtyChange]);
+
   // Decode TIFF attachments on the fly via Rust image crate
   useEffect(() => {
     let cancelled = false;
     const tiffs = draft.attachments.filter(
-      (a) => a.media_type === "tiff" && !tiffPreviews[a.path]
+      (a) => a.media_type === "tiff" && !tiffPreviews[`${projectPath}::${a.path}`]
     );
     for (const att of tiffs) {
+      const cacheKey = `${projectPath}::${att.path}`;
+      setTiffPreviews((prev) =>
+        prev[cacheKey] ? prev : { ...prev, [cacheKey]: { status: "loading" } }
+      );
       api
         .decodeTiffPreview(att.path, 960)
         .then((dataUrl) => {
           if (!cancelled) {
-            setTiffPreviews((prev) => ({ ...prev, [att.path]: dataUrl }));
+            setTiffPreviews((prev) => ({
+              ...prev,
+              [cacheKey]: { status: "ok", src: dataUrl },
+            }));
           }
         })
-        .catch((err) => console.error("TIFF preview decode error:", err));
+        .catch((err) => {
+          if (!cancelled) {
+            setTiffPreviews((prev) => ({
+              ...prev,
+              [cacheKey]: { status: "error", message: String(err) },
+            }));
+          }
+        });
     }
     return () => {
       cancelled = true;
     };
-  }, [draft.attachments]);
+  }, [draft.attachments, projectPath]);
 
   const updateDraft = (updater: (prev: Entry) => Entry) => {
     setDraft((prev) => updater(prev));
     setDirty(true);
     setSaveNotice(null);
+    setEditorError(null);
   };
 
   const handleSave = async () => {
     setSaving(true);
+    setEditorError(null);
     try {
-      await onSaveEntry(draft);
+      const saved = await onSaveEntry(draft);
+      setDraft(saved);
       setDirty(false);
       setSaveNotice("Saved");
+    } catch (err) {
+      setEditorError(`Failed to save entry: ${String(err)}`);
     } finally {
       setSaving(false);
     }
@@ -219,47 +263,85 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
   };
 
   const handleAttachMedia = async () => {
-    const files = await api.pickMediaFiles();
-    if (files.length === 0) return;
-    const imported: MediaAttachment[] = [];
-    for (const f of files) {
-      try {
-        const att = await api.importMediaAsset(f);
-        imported.push(att);
-      } catch (err) {
-        console.error("Failed to import asset:", err);
+    setEditorError(null);
+    try {
+      const files = await api.pickMediaFiles();
+      if (files.length === 0) return;
+      const imported: MediaAttachment[] = [];
+      const failed: string[] = [];
+      for (const f of files) {
+        try {
+          const att = await api.importMediaAsset(f);
+          imported.push(att);
+        } catch (err) {
+          failed.push(`${f}: ${String(err)}`);
+        }
       }
-    }
-    if (imported.length > 0) {
-      const next = {
-        ...draft,
-        attachments: [...draft.attachments, ...imported],
-      };
-      setDraft(next);
-      setDirty(false);
-      await onSaveEntry(next);
-      setSaveNotice("Media attached & saved");
+      if (failed.length > 0) {
+        setEditorError(`Some media failed to import: ${failed.join("; ")}`);
+      }
+      if (imported.length > 0) {
+        const next = {
+          ...draft,
+          attachments: [...draft.attachments, ...imported],
+        };
+        setDraft(next);
+        const saved = await onSaveEntry(next);
+        setDraft(saved);
+        setDirty(false);
+        setSaveNotice("Media attached & saved");
+      }
+    } catch (err) {
+      setEditorError(`Failed to attach media: ${String(err)}`);
     }
   };
 
   const handleAddLink = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!targetId) return;
-    const nextLink: LinkItem = {
-      id: `lnk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      source_id: draft.id,
-      target_id: targetId,
-      forward_label: forwardLabel.trim() || "Related to",
-      reverse_label: reverseLabel.trim() || "Related to",
-      notes: linkNotes.trim(),
-    };
-    await onSaveLinks([...links, nextLink]);
-    setTargetId("");
-    setLinkNotes("");
+    if (!targetId || linking) return;
+    setLinking(true);
+    setEditorError(null);
+    try {
+      const nextLink: LinkItem = {
+        id: `lnk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        source_id: draft.id,
+        target_id: targetId,
+        forward_label: forwardLabel.trim() || "Related to",
+        reverse_label: reverseLabel.trim() || "Related to",
+        notes: linkNotes.trim(),
+      };
+      await onSaveLinks([...links, nextLink]);
+      setTargetId("");
+      setLinkNotes("");
+    } catch (err) {
+      setEditorError(`Failed to add link: ${String(err)}`);
+    } finally {
+      setLinking(false);
+    }
   };
 
   const handleRemoveLink = async (linkId: string) => {
-    await onSaveLinks(links.filter((l) => l.id !== linkId));
+    setEditorError(null);
+    try {
+      await onSaveLinks(links.filter((l) => l.id !== linkId));
+    } catch (err) {
+      setEditorError(`Failed to remove link: ${String(err)}`);
+    }
+  };
+
+  const handleDeleteCurrentEntry = async () => {
+    const confirmed = await api.confirmDialog(
+      `Delete "${draft.title}"? This removes the Markdown file and its links.`,
+      "Delete Entry"
+    );
+    if (!confirmed) return;
+    setEditorError(null);
+    try {
+      setDirty(false);
+      await onDeleteEntry(draft.id);
+    } catch (err) {
+      setEditorError(`Failed to delete entry: ${String(err)}`);
+    }
   };
 
   const insertMarkdownSnippet = (snippet: string) => {
@@ -321,6 +403,9 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 {c.name}
               </option>
             ))}
+            {!catMap.has(draft.category) && (
+              <option value={draft.category}>{draft.category}</option>
+            )}
           </select>
         </div>
 
@@ -334,7 +419,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
             <span className="text-xs text-amber-400 mr-1">Unsaved changes</span>
           )}
           <button
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             disabled={saving}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
               dirty
@@ -346,11 +431,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
             {saving ? "Saving..." : "Save"}
           </button>
           <button
-            onClick={() => {
-              if (window.confirm(`Delete "${draft.title}"? This removes the Markdown file and its links.`)) {
-                void onDeleteEntry(draft.id);
-              }
-            }}
+            onClick={() => void handleDeleteCurrentEntry()}
             className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-950/40 transition"
             title="Delete Entry"
           >
@@ -358,6 +439,18 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
           </button>
         </div>
       </div>
+
+      {editorError && (
+        <div className="mx-6 mt-3 px-4 py-2 rounded-lg bg-rose-950/70 border border-rose-800/70 text-rose-200 text-xs flex items-center justify-between gap-2 shrink-0">
+          <span>{editorError}</span>
+          <button
+            onClick={() => setEditorError(null)}
+            className="text-rose-300 hover:text-white"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Scrollable Editor Content */}
       <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
@@ -513,7 +606,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                       ...p,
                       lifespan: {
                         ...base,
-                        birth_year: e.target.value === "" ? null : Number(e.target.value),
+                        birth_year: parseOptionalInt(e.target.value),
                       },
                     }));
                   }}
@@ -534,7 +627,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                       ...p,
                       lifespan: {
                         ...base,
-                        death_year: e.target.value === "" ? null : Number(e.target.value),
+                        death_year: parseOptionalInt(e.target.value),
                       },
                     }));
                   }}
@@ -649,7 +742,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                       ...p,
                       date: {
                         ...base,
-                        year: e.target.value === "" ? null : Number(e.target.value),
+                        year: parseOptionalInt(e.target.value),
                       },
                     }));
                   }}
@@ -671,7 +764,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                       ...p,
                       date: {
                         ...base,
-                        month: e.target.value === "" ? null : Number(e.target.value),
+                        month: parseOptionalInt(e.target.value),
                       },
                     }));
                   }}
@@ -692,7 +785,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                       ...p,
                       date: {
                         ...base,
-                        day: e.target.value === "" ? null : Number(e.target.value),
+                        day: parseOptionalInt(e.target.value),
                       },
                     }));
                   }}
@@ -857,7 +950,9 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
 
           <div
             className={`grid ${
-              editorMode === "split" ? "grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-zinc-800" : "grid-cols-1"
+              editorMode === "split"
+                ? "grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-zinc-800"
+                : "grid-cols-1"
             }`}
           >
             {editorMode !== "preview" && (
@@ -963,7 +1058,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
             </div>
             <button
               type="button"
-              onClick={handleAttachMedia}
+              onClick={() => void handleAttachMedia()}
               className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 transition"
             >
               <Upload className="w-3.5 h-3.5" /> Attach Media
@@ -974,7 +1069,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {draft.attachments.map((att, idx) => {
                 const assetUrl = api.assetUrl(projectPath, att.path);
-                const tiffSrc = tiffPreviews[att.path];
+                const tiffState = tiffPreviews[`${projectPath}::${att.path}`];
                 return (
                   <div
                     key={att.id}
@@ -995,18 +1090,26 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                         />
                       )}
                       {att.media_type === "tiff" &&
-                        (tiffSrc ? (
+                        (tiffState?.status === "ok" ? (
                           <img
-                            src={tiffSrc}
+                            src={tiffState.src}
                             alt={att.filename}
                             onClick={() =>
                               setLightboxSrc({
-                                src: tiffSrc,
+                                src: tiffState.src,
                                 caption: att.caption || att.filename,
                               })
                             }
                             className="w-full h-44 object-cover cursor-zoom-in"
                           />
+                        ) : tiffState?.status === "error" ? (
+                          <div className="text-xs text-rose-300 p-4 text-center space-y-1">
+                            <AlertTriangle className="w-5 h-5 mx-auto text-rose-400" />
+                            <div>TIFF preview failed</div>
+                            <div className="text-[10px] text-zinc-500 break-all">
+                              {tiffState.message}
+                            </div>
+                          </div>
                         ) : (
                           <div className="text-xs text-zinc-400 p-4 text-center">
                             Decoding TIFF thumbnail...
@@ -1085,9 +1188,9 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
               Outgoing Typed Links ({outgoingLinks.length})
             </h3>
 
-            <form onSubmit={handleAddLink} className="space-y-2 p-3 rounded-lg bg-zinc-950/70 border border-zinc-800">
+            <form onSubmit={(e) => void handleAddLink(e)} className="space-y-2 p-3 rounded-lg bg-zinc-950/70 border border-zinc-800">
               <div className="flex flex-wrap gap-1 mb-1">
-                {LINK_PRESETS.slice(0, 6).map((preset) => (
+                {LINK_PRESETS.map((preset) => (
                   <button
                     key={preset.forward}
                     type="button"
@@ -1139,10 +1242,10 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                 />
                 <button
                   type="submit"
-                  disabled={!targetId}
+                  disabled={!targetId || linking}
                   className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-40"
                 >
-                  Link
+                  {linking ? "..." : "Link"}
                 </button>
               </div>
             </form>
@@ -1180,7 +1283,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                       )}
                     </div>
                     <button
-                      onClick={() => handleRemoveLink(l.id)}
+                      onClick={() => void handleRemoveLink(l.id)}
                       className="text-zinc-500 hover:text-rose-400 p-1"
                       title="Delete Link"
                     >
@@ -1238,7 +1341,7 @@ export const EntryEditor: React.FC<EntryEditorProps> = ({
                       )}
                     </div>
                     <button
-                      onClick={() => handleRemoveLink(l.id)}
+                      onClick={() => void handleRemoveLink(l.id)}
                       className="text-zinc-500 hover:text-rose-400 p-1"
                       title="Delete Link"
                     >

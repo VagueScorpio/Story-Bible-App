@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownAZ,
@@ -18,7 +18,9 @@ import {
   Shield,
   Sword,
   Tag,
+  Trash2,
   Users,
+  X,
 } from "lucide-react";
 import { api } from "./api";
 import { CalendarManager } from "./components/CalendarManager";
@@ -76,6 +78,9 @@ const TIER_RANK: Record<string, number> = {
 
 export function App() {
   const [portableRoot, setPortableRoot] = useState("");
+  const [bootstrapWarning, setBootstrapWarning] = useState<string | null>(null);
+  const [appError, setAppError] = useState<string | null>(null);
+  const [appNotice, setAppNotice] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<LoadedProject | null>(null);
   const [loadingInit, setLoadingInit] = useState(true);
@@ -88,22 +93,32 @@ export function App() {
   const [sortField, setSortField] = useState<SortField>("updated");
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [editorDirty, setEditorDirty] = useState(false);
 
   const [categoryModalTarget, setCategoryModalTarget] = useState<
     CategoryDef | "new" | null
   >(null);
 
   const refreshProjectsList = async () => {
-    const list = await api.listProjects();
-    setProjects(list);
-    return list;
+    try {
+      const list = await api.listProjects();
+      setProjects(list);
+      return list;
+    } catch (err) {
+      setAppError(`Failed to list projects: ${String(err)}`);
+      return [];
+    }
   };
 
   useEffect(() => {
     const init = async () => {
       try {
-        const [root, cfg] = await api.getPortableInfo();
+        const [[root, cfg], warn] = await Promise.all([
+          api.getPortableInfo(),
+          api.getBootstrapWarning(),
+        ]);
         setPortableRoot(root);
+        if (warn) setBootstrapWarning(warn);
         await refreshProjectsList();
         if (cfg.last_project_path) {
           try {
@@ -115,7 +130,7 @@ export function App() {
           }
         }
       } catch (err) {
-        console.error("Initialization error:", err);
+        setAppError(`Initialization error: ${String(err)}`);
       } finally {
         setLoadingInit(false);
       }
@@ -123,13 +138,51 @@ export function App() {
     void init();
   }, []);
 
+  // Warn before closing window if there are unsaved edits
+  useEffect(() => {
+    if (!editorDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [editorDirty]);
+
+  const confirmDiscardIfDirty = useCallback(async (): Promise<boolean> => {
+    if (!editorDirty) return true;
+    const ok = await api.confirmDialog(
+      "You have unsaved changes in the current entry. Discard them and continue?",
+      "Unsaved Changes"
+    );
+    if (ok) setEditorDirty(false);
+    return ok;
+  }, [editorDirty]);
+
+  const navigateToTab = async (tab: WorkspaceTab) => {
+    if (tab === activeTab) return;
+    if (!(await confirmDiscardIfDirty())) return;
+    setActiveTab(tab);
+  };
+
+  const selectEntrySafely = async (entryId: string, switchToEntries = false) => {
+    if (entryId === selectedEntryId && (!switchToEntries || activeTab === "entries")) {
+      return;
+    }
+    if (!(await confirmDiscardIfDirty())) return;
+    setSelectedEntryId(entryId);
+    if (switchToEntries) setActiveTab("entries");
+  };
+
   const handleOpenProject = async (path: string) => {
     const loaded = await api.openProject(path);
     setProject(loaded);
     setSelectedCategory("all");
     setSelectedEntryId(loaded.entries[0]?.id ?? null);
+    setEditorDirty(false);
     setActiveTab("entries");
     setShowProjectHub(false);
+    setAppError(null);
     await refreshProjectsList();
   };
 
@@ -143,70 +196,78 @@ export function App() {
     setProject(loaded);
     setSelectedCategory("all");
     setSelectedEntryId(null);
+    setEditorDirty(false);
     setActiveTab("entries");
     setShowProjectHub(false);
+    setAppError(null);
     await refreshProjectsList();
   };
 
   const handleCreateEntry = async (forcedCategory?: string) => {
     if (!project) return;
-    const catId =
-      forcedCategory ??
-      (selectedCategory === "all"
-        ? project.meta.categories[0]?.id ?? "characters"
-        : selectedCategory);
-    const catDef = project.meta.categories.find((c) => c.id === catId);
-    const now = new Date().toISOString();
+    if (!(await confirmDiscardIfDirty())) return;
+    setAppError(null);
+    try {
+      const catId =
+        forcedCategory ??
+        (selectedCategory === "all"
+          ? project.meta.categories[0]?.id ?? "characters"
+          : selectedCategory);
+      const catDef = project.meta.categories.find((c) => c.id === catId);
+      const now = new Date().toISOString();
 
-    const fresh: Entry = {
-      id: "",
-      title: `Untitled ${catDef?.name?.replace(/s$/, "") ?? "Entry"}`,
-      category: catId,
-      summary: "",
-      tags: [],
-      character_tier: catId === "characters" ? ("Main" as CharacterTier) : null,
-      lifespan:
-        catId === "characters"
-          ? {
-              calendar_id: project.calendars[0]?.id ?? "gregorian",
-              birth_year: null,
-              death_year: null,
-              birth_display: "",
-              death_display: "",
-            }
-          : null,
-      date:
-        catId === "events"
-          ? {
-              calendar_id: project.calendars[0]?.id ?? "gregorian",
-              era_id: null,
-              year: null,
-              month: null,
-              day: null,
-              display_text: "",
-              time_elapsed: "",
-            }
-          : null,
-      custom_fields: (catDef?.default_fields ?? []).map((key) => ({
-        key,
-        value: "",
-      })),
-      attachments: [],
-      created_at: now,
-      updated_at: now,
-      body: "",
-      file_path: "",
-    };
+      const fresh: Entry = {
+        id: "",
+        title: `Untitled ${catDef?.name?.replace(/s$/, "") ?? "Entry"}`,
+        category: catId,
+        summary: "",
+        tags: [],
+        character_tier: catId === "characters" ? ("Main" as CharacterTier) : null,
+        lifespan:
+          catId === "characters"
+            ? {
+                calendar_id: project.calendars[0]?.id ?? "gregorian",
+                birth_year: null,
+                death_year: null,
+                birth_display: "",
+                death_display: "",
+              }
+            : null,
+        date:
+          catId === "events"
+            ? {
+                calendar_id: project.calendars[0]?.id ?? "gregorian",
+                era_id: null,
+                year: null,
+                month: null,
+                day: null,
+                display_text: "",
+                time_elapsed: "",
+              }
+            : null,
+        custom_fields: (catDef?.default_fields ?? []).map((key) => ({
+          key,
+          value: "",
+        })),
+        attachments: [],
+        created_at: now,
+        updated_at: now,
+        body: "",
+        file_path: "",
+      };
 
-    const saved = await api.saveEntry(fresh);
-    setProject((prev) =>
-      prev ? { ...prev, entries: [saved, ...prev.entries] } : prev
-    );
-    setSelectedEntryId(saved.id);
-    setActiveTab("entries");
+      const saved = await api.saveEntry(fresh);
+      setProject((prev) =>
+        prev ? { ...prev, entries: [saved, ...prev.entries] } : prev
+      );
+      setSelectedEntryId(saved.id);
+      setActiveTab("entries");
+    } catch (err) {
+      setAppError(`Failed to create entry: ${String(err)}`);
+    }
   };
 
-  const handleSaveEntry = async (entry: Entry) => {
+  const handleSaveEntry = async (entry: Entry): Promise<Entry> => {
     const saved = await api.saveEntry(entry);
     setProject((prev) => {
       if (!prev) return prev;
@@ -218,6 +279,7 @@ export function App() {
           : [saved, ...prev.entries],
       };
     });
+    return saved;
   };
 
   const handleDeleteEntry = async (entryId: string) => {
@@ -245,30 +307,64 @@ export function App() {
     setProject((prev) => (prev ? { ...prev, calendars: saved } : prev));
   };
 
-  const handleSaveCategory = async (category: CategoryDef) => {
+  const handleSaveCategory = async (category: CategoryDef, isEdit: boolean) => {
     if (!project) return;
-    const exists = project.meta.categories.some((c) => c.id === category.id);
-    const updatedCats = exists
-      ? project.meta.categories.map((c) => (c.id === category.id ? category : c))
-      : [...project.meta.categories, category];
-    const savedMeta = await api.saveProjectMeta({
-      ...project.meta,
-      categories: updatedCats,
-    });
-    setProject((prev) => (prev ? { ...prev, meta: savedMeta } : prev));
-    setCategoryModalTarget(null);
+    setAppError(null);
+    try {
+      const updatedCats = isEdit
+        ? project.meta.categories.map((c) => (c.id === category.id ? category : c))
+        : [...project.meta.categories, category];
+      const savedMeta = await api.saveProjectMeta({
+        ...project.meta,
+        categories: updatedCats,
+      });
+      setProject((prev) => (prev ? { ...prev, meta: savedMeta } : prev));
+      setCategoryModalTarget(null);
+    } catch (err) {
+      setAppError(`Failed to save category: ${String(err)}`);
+    }
   };
 
   const handleDeleteCategory = async (categoryId: string) => {
     if (!project) return;
-    const updatedCats = project.meta.categories.filter((c) => c.id !== categoryId);
-    const savedMeta = await api.saveProjectMeta({
-      ...project.meta,
-      categories: updatedCats,
-    });
-    setProject((prev) => (prev ? { ...prev, meta: savedMeta } : prev));
-    if (selectedCategory === categoryId) setSelectedCategory("all");
-    setCategoryModalTarget(null);
+    setAppError(null);
+    try {
+      const affected = project.entries.filter((e) => e.category === categoryId);
+      if (affected.length > 0) {
+        const proceed = await api.confirmDialog(
+          `${affected.length} entry/entries belong to this category. Reassign them to "Lore" and delete this category?`,
+          "Delete Custom Category"
+        );
+        if (!proceed) return;
+      }
+
+      const reassignedEntries: Entry[] = [];
+      for (const item of affected) {
+        const moved = await api.saveEntry({ ...item, category: "lore" });
+        reassignedEntries.push(moved);
+      }
+
+      const updatedCats = project.meta.categories.filter((c) => c.id !== categoryId);
+      const savedMeta = await api.saveProjectMeta({
+        ...project.meta,
+        categories: updatedCats,
+      });
+
+      const movedMap = new Map(reassignedEntries.map((e) => [e.id, e]));
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              meta: savedMeta,
+              entries: prev.entries.map((e) => movedMap.get(e.id) ?? e),
+            }
+          : prev
+      );
+      if (selectedCategory === categoryId) setSelectedCategory("all");
+      setCategoryModalTarget(null);
+    } catch (err) {
+      setAppError(`Failed to delete category: ${String(err)}`);
+    }
   };
 
   const handleSavePresets = async (presets: ExportPreset[]) => {
@@ -276,14 +372,44 @@ export function App() {
     setProject((prev) => (prev ? { ...prev, export_presets: saved } : prev));
   };
 
-  const handleSaveTemplate = async (template: ExportTemplate) => {
+  const handleSaveTemplate = async (template: ExportTemplate): Promise<ExportTemplate[]> => {
     const all = await api.saveExportTemplate(template);
     setProject((prev) => (prev ? { ...prev, templates: all } : prev));
+    return all;
   };
 
-  const handleDeleteTemplate = async (templateId: string, scope: string) => {
+  const handleDeleteTemplate = async (
+    templateId: string,
+    scope: string
+  ): Promise<ExportTemplate[]> => {
     const all = await api.deleteExportTemplate(templateId, scope);
     setProject((prev) => (prev ? { ...prev, templates: all } : prev));
+    return all;
+  };
+
+  const handleCleanupUnusedAssets = async () => {
+    if (!project) return;
+    if (!(await confirmDiscardIfDirty())) return;
+    const confirmed = await api.confirmDialog(
+      "Scan assets/ and permanently delete any media files not attached to or referenced in any entry?",
+      "Clean Unused Assets"
+    );
+    if (!confirmed) return;
+    setAppError(null);
+    setAppNotice(null);
+    try {
+      const res = await api.cleanupUnusedAssets();
+      if (res.removed_count === 0) {
+        setAppNotice("No unused media files found in assets/.");
+      } else {
+        const kb = (res.freed_bytes / 1024).toFixed(1);
+        setAppNotice(
+          `Cleaned ${res.removed_count} unused asset file(s), freeing ${kb} KB.`
+        );
+      }
+    } catch (err) {
+      setAppError(`Asset cleanup failed: ${String(err)}`);
+    }
   };
 
   const continuityWarningsCount = useMemo(() => {
@@ -300,6 +426,14 @@ export function App() {
     for (const c of project?.meta.categories ?? []) m.set(c.id, c);
     return m;
   }, [project?.meta.categories]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const e of project?.entries ?? []) {
+      counts.set(e.category, (counts.get(e.category) ?? 0) + 1);
+    }
+    return counts;
+  }, [project?.entries]);
 
   const filteredEntries = useMemo(() => {
     if (!project) return [];
@@ -371,23 +505,75 @@ export function App() {
 
   if (!project) {
     return (
-      <ProjectHub
-        portableRoot={portableRoot}
-        projects={projects}
-        activeProjectPath={null}
-        onOpenProject={handleOpenProject}
-        onCreateProject={handleCreateProject}
-      />
+      <div className="min-h-screen w-full bg-zinc-950 flex flex-col">
+        {bootstrapWarning && (
+          <div className="px-4 py-2 bg-amber-950/80 border-b border-amber-700/60 text-amber-200 text-xs flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {bootstrapWarning}
+            </span>
+            <button onClick={() => setBootstrapWarning(null)}>
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        <ProjectHub
+          portableRoot={portableRoot}
+          projects={projects}
+          activeProjectPath={null}
+          onOpenProject={handleOpenProject}
+          onCreateProject={handleCreateProject}
+        />
+      </div>
     );
   }
 
   return (
     <div className="h-screen w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden">
+      {/* Global Startup Warning or Action Error Banner */}
+      {bootstrapWarning && (
+        <div className="px-4 py-2 bg-amber-950/80 border-b border-amber-700/60 text-amber-200 text-xs flex items-center justify-between gap-2 shrink-0">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            {bootstrapWarning}
+          </span>
+          <button
+            onClick={() => setBootstrapWarning(null)}
+            className="text-amber-300 hover:text-white"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {appError && (
+        <div className="px-4 py-2 bg-rose-950/80 border-b border-rose-700/60 text-rose-200 text-xs flex items-center justify-between gap-2 shrink-0">
+          <span>{appError}</span>
+          <button
+            onClick={() => setAppError(null)}
+            className="text-rose-300 hover:text-white"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {appNotice && (
+        <div className="px-4 py-2 bg-emerald-950/80 border-b border-emerald-700/60 text-emerald-200 text-xs flex items-center justify-between gap-2 shrink-0">
+          <span>{appNotice}</span>
+          <button
+            onClick={() => setAppNotice(null)}
+            className="text-emerald-300 hover:text-white"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Top Application Bar */}
       <header className="h-13 px-4 border-b border-zinc-800 bg-zinc-900/90 flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <button
-            onClick={() => {
+            onClick={async () => {
+              if (!(await confirmDiscardIfDirty())) return;
               void refreshProjectsList();
               setShowProjectHub(true);
             }}
@@ -412,7 +598,7 @@ export function App() {
         {/* Workspace Mode Tabs */}
         <nav className="flex items-center gap-1 bg-zinc-950/80 p-1 rounded-xl border border-zinc-800">
           <button
-            onClick={() => setActiveTab("entries")}
+            onClick={() => void navigateToTab("entries")}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
               activeTab === "entries"
                 ? "bg-indigo-600 text-white"
@@ -423,7 +609,7 @@ export function App() {
             Entries
           </button>
           <button
-            onClick={() => setActiveTab("timeline")}
+            onClick={() => void navigateToTab("timeline")}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
               activeTab === "timeline"
                 ? "bg-indigo-600 text-white"
@@ -433,14 +619,14 @@ export function App() {
             <Clock className="w-3.5 h-3.5" />
             Timeline & Continuity
             {continuityWarningsCount > 0 && (
-              <span className="ml-1 px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] flex items-center gap-0.5">
+              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] flex items-center gap-0.5">
                 <AlertTriangle className="w-2.5 h-2.5" />
                 {continuityWarningsCount}
               </span>
             )}
           </button>
           <button
-            onClick={() => setActiveTab("calendars")}
+            onClick={() => void navigateToTab("calendars")}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
               activeTab === "calendars"
                 ? "bg-indigo-600 text-white"
@@ -451,7 +637,7 @@ export function App() {
             Calendars
           </button>
           <button
-            onClick={() => setActiveTab("export")}
+            onClick={() => void navigateToTab("export")}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
               activeTab === "export"
                 ? "bg-indigo-600 text-white"
@@ -510,9 +696,7 @@ export function App() {
 
                 {project.meta.categories.map((cat) => {
                   const active = selectedCategory === cat.id;
-                  const count = project.entries.filter(
-                    (e) => e.category === cat.id
-                  ).length;
+                  const count = categoryCounts.get(cat.id) ?? 0;
                   return (
                     <div
                       key={cat.id}
@@ -548,26 +732,37 @@ export function App() {
                 })}
               </div>
 
-              {/* Character Tier Quick Filter */}
-              <div className="p-3 border-t border-zinc-800 space-y-1.5">
-                <span className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                  Character Tier Filter
-                </span>
-                <div className="grid grid-cols-2 gap-1">
-                  {["all", "Main", "Secondary", "Peripheral"].map((t) => (
-                    <button
-                      key={t}
-                      onClick={() => setTierFilter(t)}
-                      className={`px-2 py-1 rounded text-[11px] font-medium transition ${
-                        tierFilter === t
-                          ? "bg-indigo-600 text-white"
-                          : "bg-zinc-950 text-zinc-400 hover:text-zinc-200 border border-zinc-800"
-                      }`}
-                    >
-                      {t === "all" ? "All Tiers" : t}
-                    </button>
-                  ))}
+              {/* Character Tier Quick Filter & Maintenance */}
+              <div className="p-3 border-t border-zinc-800 space-y-2.5">
+                <div className="space-y-1.5">
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Character Tier Filter
+                  </span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {["all", "Main", "Secondary", "Peripheral"].map((t) => (
+                      <button
+                        key={t}
+                        onClick={() => setTierFilter(t)}
+                        className={`px-2 py-1 rounded text-[11px] font-medium transition ${
+                          tierFilter === t
+                            ? "bg-indigo-600 text-white"
+                            : "bg-zinc-950 text-zinc-400 hover:text-zinc-200 border border-zinc-800"
+                        }`}
+                      >
+                        {t === "all" ? "All Tiers" : t}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+
+                <button
+                  onClick={() => void handleCleanupUnusedAssets()}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] text-zinc-400 hover:text-zinc-200 flex items-center justify-center gap-1.5 transition"
+                  title="Remove unreferenced media files from assets/"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clean Unused Assets
+                </button>
               </div>
             </aside>
 
@@ -621,7 +816,7 @@ export function App() {
                   return (
                     <button
                       key={item.id}
-                      onClick={() => setSelectedEntryId(item.id)}
+                      onClick={() => void selectEntrySafely(item.id)}
                       className={`w-full text-left p-3.5 transition ${
                         active
                           ? "bg-indigo-950/40 border-l-2 border-l-indigo-500"
@@ -699,10 +894,8 @@ export function App() {
                   onSaveEntry={handleSaveEntry}
                   onDeleteEntry={handleDeleteEntry}
                   onSaveLinks={handleSaveLinks}
-                  onNavigateEntry={(id) => {
-                    setSelectedEntryId(id);
-                    setActiveTab("entries");
-                  }}
+                  onNavigateEntry={(id) => void selectEntrySafely(id, true)}
+                  onDirtyChange={setEditorDirty}
                 />
               ) : (
                 <div className="h-full flex flex-col items-center justify-center text-center p-8">
@@ -731,10 +924,7 @@ export function App() {
             links={project.links}
             calendars={project.calendars}
             categories={project.meta.categories}
-            onSelectEntry={(id) => {
-              setSelectedEntryId(id);
-              setActiveTab("entries");
-            }}
+            onSelectEntry={(id) => void selectEntrySafely(id, true)}
             onCreateEvent={() => void handleCreateEntry("events")}
           />
         )}
@@ -777,7 +967,8 @@ export function App() {
       {categoryModalTarget && (
         <CategoryModal
           existing={categoryModalTarget === "new" ? null : categoryModalTarget}
-          onSave={(cat) => void handleSaveCategory(cat)}
+          existingIds={project.meta.categories.map((c) => c.id)}
+          onSave={(cat, isEdit) => void handleSaveCategory(cat, isEdit)}
           onDelete={(id) => void handleDeleteCategory(id)}
           onClose={() => setCategoryModalTarget(null)}
         />

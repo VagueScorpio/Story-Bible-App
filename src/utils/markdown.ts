@@ -8,8 +8,13 @@ function escapeHtml(text: string): string {
 
 function renderInline(raw: string): string {
   let s = escapeHtml(raw);
-  // Inline code
-  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  // Protect inline code spans before applying bold/italic/link rules so code containing `*` is preserved intact
+  const codeSpans: string[] = [];
+  s = s.replace(/`([^`]+)`/g, (_match, code: string) => {
+    const token = `\u0000CODE${codeSpans.length}\u0000`;
+    codeSpans.push(`<code>${code}</code>`);
+    return token;
+  });
   // Bold + Italic
   s = s.replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>");
   // Bold
@@ -21,6 +26,8 @@ function renderInline(raw: string): string {
     /\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g,
     '<a href="$2" target="_blank" rel="noreferrer" class="text-indigo-400 underline hover:text-indigo-300">$1</a>'
   );
+  // Restore protected inline code spans
+  s = s.replace(/\u0000CODE(\d+)\u0000/g, (_match, idx: string) => codeSpans[Number(idx)] ?? "");
   return s;
 }
 

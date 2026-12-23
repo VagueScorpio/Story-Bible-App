@@ -160,6 +160,7 @@ export interface ExportRequest {
   format: string;
   output_path: string;
   template_id: string;
+  selection_mode?: "categories" | "entries" | "all";
   selected_categories: string[];
   selected_entry_ids: string[];
   excel_mode: string;
@@ -171,6 +172,12 @@ export interface ExportResult {
   format: string;
   entry_count: number;
   message: string;
+}
+
+export interface AssetCleanupResult {
+  removed_count: number;
+  freed_bytes: number;
+  removed_files: string[];
 }
 
 export type SortField = "title" | "category" | "tier" | "date" | "updated";

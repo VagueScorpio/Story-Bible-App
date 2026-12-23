@@ -21,6 +21,12 @@ import type {
   ExportTemplate,
 } from "../types";
 
+const BUILTIN_TEMPLATE_IDS = new Set([
+  "full-story-bible",
+  "formatted-character-sketch",
+  "chronological-event-log",
+]);
+
 interface ExportStudioProps {
   projectTitle: string;
   categories: CategoryDef[];
@@ -28,8 +34,8 @@ interface ExportStudioProps {
   presets: ExportPreset[];
   templates: ExportTemplate[];
   onSavePresets: (presets: ExportPreset[]) => Promise<void>;
-  onSaveTemplate: (template: ExportTemplate) => Promise<void>;
-  onDeleteTemplate: (templateId: string, scope: string) => Promise<void>;
+  onSaveTemplate: (template: ExportTemplate) => Promise<ExportTemplate[]>;
+  onDeleteTemplate: (templateId: string, scope: string) => Promise<ExportTemplate[]>;
 }
 
 const FORMAT_OPTIONS = [
@@ -82,11 +88,15 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
   const [previewOutput, setPreviewOutput] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
+  const isEditingBuiltIn =
+    editingTpl.scope === "builtin" || BUILTIN_TEMPLATE_IDS.has(editingTpl.id);
+
   const matchedCount = useMemo(() => {
     if (selectionMode === "entries") {
-      return selectedEntryIds.length;
+      const validIds = new Set(entries.map((e) => e.id));
+      return selectedEntryIds.filter((id) => validIds.has(id)).length;
     }
-    if (selectedCategories.length === 0) return entries.length;
+    if (selectedCategories.length === 0) return 0;
     const set = new Set(selectedCategories);
     return entries.filter((e) => set.has(e.category)).length;
   }, [selectionMode, selectedEntryIds, selectedCategories, entries]);
@@ -98,7 +108,11 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
 
   const handleLoadPreset = (preset: ExportPreset) => {
     setFormat(preset.format);
-    setTemplateId(preset.template_id);
+    setTemplateId(
+      templates.some((t) => t.id === preset.template_id)
+        ? preset.template_id
+        : templates[0]?.id ?? "full-story-bible"
+    );
     setExcelMode(
       preset.excel_mode === "flat_table" ? "flat_table" : "multi_tab"
     );
@@ -121,27 +135,41 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
   const handleSavePreset = async () => {
     const name = presetName.trim();
     if (!name) return;
-    const next: ExportPreset = {
-      id: `preset-${Date.now()}`,
-      name,
-      format,
-      template_id: templateId,
-      selected_categories: effectiveCategories,
-      selected_entry_ids: effectiveEntryIds,
-      excel_mode: excelMode,
-      include_images: includeImages,
-      updated_at: new Date().toISOString(),
-    };
-    await onSavePresets([next, ...presets]);
-    setPresetName("");
-    setStatusMsg(`Saved export preset "${name}" to export_presets.json`);
+    setErrorMsg(null);
+    try {
+      const next: ExportPreset = {
+        id: `preset-${Date.now()}`,
+        name,
+        format,
+        template_id: templateId,
+        selected_categories: effectiveCategories,
+        selected_entry_ids: effectiveEntryIds,
+        excel_mode: excelMode,
+        include_images: includeImages,
+        updated_at: new Date().toISOString(),
+      };
+      await onSavePresets([next, ...presets]);
+      setPresetName("");
+      setStatusMsg(`Saved export preset "${name}" to export_presets.json`);
+    } catch (err) {
+      setErrorMsg(`Failed to save preset: ${String(err)}`);
+    }
   };
 
   const handleDeletePreset = async (id: string) => {
-    await onSavePresets(presets.filter((p) => p.id !== id));
+    setErrorMsg(null);
+    try {
+      await onSavePresets(presets.filter((p) => p.id !== id));
+    } catch (err) {
+      setErrorMsg(`Failed to delete preset: ${String(err)}`);
+    }
   };
 
   const handleRunExport = async () => {
+    if (matchedCount === 0) {
+      setErrorMsg("Select at least one category or entry before exporting.");
+      return;
+    }
     setErrorMsg(null);
     setStatusMsg(null);
     const fmtObj = FORMAT_OPTIONS.find((f) => f.id === format) ?? FORMAT_OPTIONS[0];
@@ -162,6 +190,7 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
         format,
         output_path: outputPath,
         template_id: templateId,
+        selection_mode: selectionMode,
         selected_categories: effectiveCategories,
         selected_entry_ids: effectiveEntryIds,
         excel_mode: excelMode,
@@ -176,45 +205,80 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
   };
 
   const handlePrintRichHtml = async () => {
+    if (matchedCount === 0) {
+      setErrorMsg("Select at least one category or entry before printing.");
+      return;
+    }
     setErrorMsg(null);
     setStatusMsg(null);
     setBusy(true);
     try {
       const html = await api.renderPrintHtml({
         templateId,
+        selectionMode,
         selectedCategories: effectiveCategories,
         selectedEntryIds: effectiveEntryIds,
         includeImages,
       });
-      const win = window.open("", "_blank");
-      if (win) {
-        win.document.open();
-        win.document.write(html);
-        win.document.close();
-        setTimeout(() => win.print(), 300);
-        setStatusMsg("Opened print-ready HTML document for Print-to-PDF.");
-      } else {
-        // Fallback: save print-ready HTML file directly
-        const safeTitle =
-          projectTitle.replace(/[^a-zA-Z0-9_-]+/g, "_") || "story_bible";
-        const out = await api.pickExportOutput(
-          `${safeTitle}_print`,
-          "html",
-          "Print-Ready HTML"
-        );
-        if (out) {
-          const res = await api.runExport({
-            format: "html",
-            output_path: out,
-            template_id: templateId,
-            selected_categories: effectiveCategories,
-            selected_entry_ids: effectiveEntryIds,
-            excel_mode: excelMode,
-            include_images: includeImages,
-          });
-          setStatusMsg(res.message);
+
+      // Print via a clean hidden same-origin iframe (reliable in WebKitGTK & WebView2 without popup blockers)
+      const iframe = document.createElement("iframe");
+      iframe.style.position = "fixed";
+      iframe.style.right = "0";
+      iframe.style.bottom = "0";
+      iframe.style.width = "0";
+      iframe.style.height = "0";
+      iframe.style.border = "0";
+      iframe.srcdoc = html;
+      document.body.appendChild(iframe);
+
+      iframe.onload = () => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+          setStatusMsg("Opened print dialog for Print-to-PDF.");
+        } catch {
+          setErrorMsg("Print dialog unavailable — use Save Print HTML instead.");
+        } finally {
+          setTimeout(() => iframe.remove(), 2000);
         }
-      }
+      };
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSavePrintHtml = async () => {
+    if (matchedCount === 0) {
+      setErrorMsg("Select at least one category or entry before saving HTML.");
+      return;
+    }
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const safeTitle =
+        projectTitle.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") ||
+        "story_bible";
+      const out = await api.pickExportOutput(
+        `${safeTitle}_print`,
+        "html",
+        "Print-Ready HTML"
+      );
+      if (!out) return;
+      setBusy(true);
+      const res = await api.runExport({
+        format: "html",
+        output_path: out,
+        template_id: templateId,
+        selection_mode: selectionMode,
+        selected_categories: effectiveCategories,
+        selected_entry_ids: effectiveEntryIds,
+        excel_mode: excelMode,
+        include_images: includeImages,
+      });
+      setStatusMsg(res.message);
     } catch (err) {
       setErrorMsg(String(err));
     } finally {
@@ -227,6 +291,7 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
     try {
       const rendered = await api.previewExportTemplate({
         templateBody: editingTpl.body,
+        selectionMode,
         selectedCategories: effectiveCategories,
         selectedEntryIds: effectiveEntryIds,
       });
@@ -238,21 +303,50 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
 
   const handleSaveTemplate = async () => {
     setErrorMsg(null);
-    const toSave: ExportTemplate = {
-      ...editingTpl,
-      scope: editingTpl.scope === "builtin" ? "project" : editingTpl.scope,
-      id:
-        editingTpl.scope === "builtin"
-          ? `${editingTpl.id}-custom`
+    try {
+      const toSave: ExportTemplate = {
+        ...editingTpl,
+        scope: isEditingBuiltIn ? "project" : editingTpl.scope,
+        id: isEditingBuiltIn
+          ? `${editingTpl.id}-custom-${Date.now().toString().slice(-4)}`
           : editingTpl.id,
-      name:
-        editingTpl.scope === "builtin"
+        name: isEditingBuiltIn
           ? `${editingTpl.name} (Custom)`
           : editingTpl.name,
-    };
-    await onSaveTemplate(toSave);
-    setEditingTpl(toSave);
-    setStatusMsg(`Saved template "${toSave.name}" (${toSave.scope})`);
+      };
+      const updated = await onSaveTemplate(toSave);
+      const savedMatch =
+        updated.find((t) => t.id === toSave.id && t.scope === toSave.scope) ??
+        toSave;
+      setEditingTpl(savedMatch);
+      setStatusMsg(`Saved template "${savedMatch.name}" (${savedMatch.scope})`);
+    } catch (err) {
+      setErrorMsg(`Failed to save template: ${String(err)}`);
+    }
+  };
+
+  const handleDeleteCurrentTemplate = async () => {
+    if (isEditingBuiltIn) return;
+    setErrorMsg(null);
+    try {
+      const deletedId = editingTpl.id;
+      const updated = await onDeleteTemplate(editingTpl.id, editingTpl.scope);
+      const fallback = updated[0] ?? {
+        id: "full-story-bible",
+        name: "Full Story Bible",
+        description: "",
+        scope: "builtin",
+        body: "",
+      };
+      setEditingTpl(fallback);
+      if (templateId === deletedId) {
+        setTemplateId(fallback.id);
+      }
+      setPreviewOutput(null);
+      setStatusMsg(`Deleted template "${editingTpl.name}"`);
+    } catch (err) {
+      setErrorMsg(`Failed to delete template: ${String(err)}`);
+    }
   };
 
   return (
@@ -345,15 +439,18 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs text-zinc-400 mb-1.5">
-                      Export Template (Markdown / PDF / Print HTML)
+                      {format === "xlsx"
+                        ? "Export Template (not used for Excel workbooks)"
+                        : "Export Template (Markdown / Word / PDF / Print HTML)"}
                     </label>
                     <select
                       value={templateId}
+                      disabled={format === "xlsx"}
                       onChange={(e) => setTemplateId(e.target.value)}
-                      className="w-full px-3 py-2 text-xs rounded-lg bg-zinc-950 border border-zinc-700 text-zinc-200"
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-zinc-950 border border-zinc-700 text-zinc-200 disabled:opacity-45"
                     >
                       {templates.map((t) => (
-                        <option key={t.id} value={t.id}>
+                        <option key={`${t.scope}-${t.id}`} value={t.id}>
                           [{t.scope.toUpperCase()}] {t.name}
                         </option>
                       ))}
@@ -431,36 +528,57 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                 </div>
 
                 {selectionMode === "categories" ? (
-                  <div className="flex flex-wrap gap-2">
-                    {categories.map((cat) => {
-                      const checked = selectedCategories.includes(cat.id);
-                      const count = entries.filter((e) => e.category === cat.id).length;
-                      return (
-                        <button
-                          key={cat.id}
-                          type="button"
-                          onClick={() =>
-                            setSelectedCategories((prev) =>
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 text-xs">
+                      <button
+                        onClick={() =>
+                          setSelectedCategories(categories.map((c) => c.id))
+                        }
+                        className="text-indigo-400 hover:underline"
+                      >
+                        Select All
+                      </button>
+                      <span className="text-zinc-600">·</span>
+                      <button
+                        onClick={() => setSelectedCategories([])}
+                        className="text-zinc-400 hover:underline"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {categories.map((cat) => {
+                        const checked = selectedCategories.includes(cat.id);
+                        const count = entries.filter(
+                          (e) => e.category === cat.id
+                        ).length;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() =>
+                              setSelectedCategories((prev) =>
+                                checked
+                                  ? prev.filter((id) => id !== cat.id)
+                                  : [...prev, cat.id]
+                              )
+                            }
+                            className={`px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-2 transition ${
                               checked
-                                ? prev.filter((id) => id !== cat.id)
-                                : [...prev, cat.id]
-                            )
-                          }
-                          className={`px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-2 transition ${
-                            checked
-                              ? "bg-indigo-950/60 border-indigo-500 text-zinc-100"
-                              : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200"
-                          }`}
-                        >
-                          <span
-                            className="w-2.5 h-2.5 rounded-full"
-                            style={{ backgroundColor: cat.color }}
-                          />
-                          {cat.name}
-                          <span className="text-[10px] opacity-70">({count})</span>
-                        </button>
-                      );
-                    })}
+                                ? "bg-indigo-950/60 border-indigo-500 text-zinc-100"
+                                : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                            }`}
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-full"
+                              style={{ backgroundColor: cat.color }}
+                            />
+                            {cat.name}
+                            <span className="text-[10px] opacity-70">({count})</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -515,20 +633,27 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
               {/* Export Action Buttons */}
               <div className="flex flex-wrap items-center gap-3">
                 <button
-                  onClick={handleRunExport}
-                  disabled={busy}
+                  onClick={() => void handleRunExport()}
+                  disabled={busy || matchedCount === 0}
                   className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold flex items-center gap-2 shadow-lg shadow-indigo-950/40 transition disabled:opacity-50"
                 >
                   <Download className="w-4 h-4" />
                   {busy ? "Exporting..." : `Export ${format.toUpperCase()}...`}
                 </button>
                 <button
-                  onClick={handlePrintRichHtml}
-                  disabled={busy}
+                  onClick={() => void handlePrintRichHtml()}
+                  disabled={busy || matchedCount === 0}
                   className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 text-sm font-medium flex items-center gap-2 transition disabled:opacity-50"
                 >
                   <Printer className="w-4 h-4 text-amber-400" />
-                  Print / Save Rich HTML (PDF)
+                  Print to PDF
+                </button>
+                <button
+                  onClick={() => void handleSavePrintHtml()}
+                  disabled={busy || matchedCount === 0}
+                  className="px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 text-xs font-medium transition disabled:opacity-50"
+                >
+                  Save Print HTML...
                 </button>
               </div>
             </div>
@@ -549,7 +674,7 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                     className="flex-1 px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-700 text-zinc-100"
                   />
                   <button
-                    onClick={handleSavePreset}
+                    onClick={() => void handleSavePreset()}
                     disabled={!presetName.trim()}
                     className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-40"
                   >
@@ -575,7 +700,7 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                         </div>
                       </button>
                       <button
-                        onClick={() => handleDeletePreset(p.id)}
+                        onClick={() => void handleDeletePreset(p.id)}
                         className="p-1 text-zinc-500 hover:text-rose-400"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -611,6 +736,7 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                     body: `# {{ project.title }}\n\n{% for entry in entries %}\n## {{ entry.title }} ({{ entry.category_name }})\n{{ entry.summary }}\n\n{{ entry.body }}\n---\n{% endfor %}\n`,
                   });
                   setPreviewOutput(null);
+                  setPreviewError(null);
                 }}
                 className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white"
                 title="New Custom Template"
@@ -664,12 +790,16 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                   className="px-3 py-1.5 text-sm font-semibold rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-100 flex-1"
                 />
                 <select
-                  value={editingTpl.scope === "builtin" ? "project" : editingTpl.scope}
+                  value={isEditingBuiltIn ? "builtin" : editingTpl.scope}
+                  disabled={isEditingBuiltIn}
                   onChange={(e) =>
                     setEditingTpl((p) => ({ ...p, scope: e.target.value }))
                   }
-                  className="px-2.5 py-1.5 text-xs rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-200"
+                  className="px-2.5 py-1.5 text-xs rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-200 disabled:opacity-60"
                 >
+                  {isEditingBuiltIn && (
+                    <option value="builtin">Built-in (Save creates a custom copy)</option>
+                  )}
                   <option value="project">Project Template (templates/)</option>
                   <option value="global">Global Portable Template (data/templates/)</option>
                 </select>
@@ -677,7 +807,7 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
 
               <div className="flex items-center gap-2">
                 <button
-                  onClick={handlePreviewTemplate}
+                  onClick={() => void handlePreviewTemplate()}
                   className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium flex items-center gap-1.5"
                 >
                   <Eye className="w-3.5 h-3.5 text-indigo-400" /> Live Preview
@@ -696,14 +826,15 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
                   <Copy className="w-3.5 h-3.5" /> Duplicate
                 </button>
                 <button
-                  onClick={handleSaveTemplate}
+                  onClick={() => void handleSaveTemplate()}
                   className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5"
                 >
-                  <Save className="w-3.5 h-3.5" /> Save Template
+                  <Save className="w-3.5 h-3.5" />
+                  {isEditingBuiltIn ? "Save as Custom" : "Save Template"}
                 </button>
-                {editingTpl.scope !== "builtin" && (
+                {!isEditingBuiltIn && (
                   <button
-                    onClick={() => onDeleteTemplate(editingTpl.id, editingTpl.scope)}
+                    onClick={() => void handleDeleteCurrentTemplate()}
                     className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-950/50"
                     title="Delete Template"
                   >

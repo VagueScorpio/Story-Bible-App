@@ -85,8 +85,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   };
 
   const handlePickCustomParent = async () => {
-    const folder = await api.pickFolder("Choose Parent Folder for New Project");
-    if (folder) setCustomDir(folder);
+    setError(null);
+    try {
+      const folder = await api.pickFolder("Choose Parent Folder for New Project");
+      if (folder) setCustomDir(folder);
+    } catch (err) {
+      setError(`Could not open folder picker: ${String(err)}`);
+    }
   };
 
   const content = (
@@ -328,7 +333,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
                     )}
                     <span className="flex items-center gap-1">
                       <Clock className="w-3 h-3" />{" "}
-                      {new Date(p.updated_at).toLocaleDateString()}
+                      {Number.isNaN(Date.parse(p.updated_at))
+                        ? "—"
+                        : new Date(p.updated_at).toLocaleDateString()}
                     </span>
                   </div>
                   <div className="text-[10px] text-zinc-600 mt-2 truncate font-mono">

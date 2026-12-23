@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Cursor;
 use std::path::Path;
@@ -8,17 +8,20 @@ use docx_rs::{
     AlignmentType, Docx, Paragraph, Pic, Run, Table, TableCell, TableRow, WidthType,
 };
 use image::ImageFormat;
-use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook};
+use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook, Worksheet, XlsxError};
 use serde::Serialize;
 use tera::{Context, Tera};
 
 use crate::models::{
-    CalendarDef, Entry, ExportRequest, ExportResult, ExportTemplate, ProjectMeta,
+    CalendarDef, Entry, ExportRequest, ExportResult, ExportTemplate, LinkItem, ProjectMeta,
 };
 use crate::portable::write_text_lf;
 use crate::storage::{
     load_all_entries, load_all_templates, read_calendars, read_links, read_project_meta,
+    resolve_safe_project_subpath,
 };
+
+const EXCEL_MAX_CELL_CHARS: usize = 32_767;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ResolvedLink {
@@ -55,6 +58,8 @@ pub struct EnrichedEntry {
     pub death_display: String,
     pub calendar_name: String,
     pub event_year: Option<i64>,
+    pub event_month: Option<u32>,
+    pub event_day: Option<u32>,
     pub formatted_date: String,
     pub time_elapsed: String,
     pub custom_fields: Vec<crate::models::CustomField>,
@@ -240,13 +245,13 @@ fn format_entry_date(entry: &Entry, calendars: &[CalendarDef]) -> String {
     if let Some(y) = date.year {
         if let Some(era_id) = &date.era_id {
             if let Some(era) = cal.and_then(|c| c.eras.iter().find(|e| &e.id == era_id)) {
-                parts.push(format!("{} {}", y.abs(), era.abbreviation));
+                parts.push(format!("{} {}", y.unsigned_abs(), era.abbreviation));
             } else {
                 parts.push(format!("Year {}", y));
             }
         } else if cal.map(|c| c.kind == "gregorian").unwrap_or(false) {
             if y < 0 {
-                parts.push(format!("{} BCE", y.abs()));
+                parts.push(format!("{} BCE", y.unsigned_abs()));
             } else {
                 parts.push(format!("{} CE", y));
             }
@@ -259,12 +264,32 @@ fn format_entry_date(entry: &Entry, calendars: &[CalendarDef]) -> String {
 
 fn filter_entries(
     all_entries: &[Entry],
+    selection_mode: Option<&str>,
     selected_categories: &[String],
     selected_entry_ids: &[String],
 ) -> Vec<Entry> {
+    match selection_mode {
+        Some("entries") => {
+            let id_set: HashSet<&str> = selected_entry_ids.iter().map(|s| s.as_str()).collect();
+            return all_entries
+                .iter()
+                .filter(|e| id_set.contains(e.id.as_str()))
+                .cloned()
+                .collect();
+        }
+        Some("categories") => {
+            let cat_set: HashSet<&str> = selected_categories.iter().map(|s| s.as_str()).collect();
+            return all_entries
+                .iter()
+                .filter(|e| cat_set.contains(e.category.as_str()))
+                .cloned()
+                .collect();
+        }
+        _ => {}
+    }
+
     if !selected_entry_ids.is_empty() {
-        let id_set: std::collections::HashSet<&str> =
-            selected_entry_ids.iter().map(|s| s.as_str()).collect();
+        let id_set: HashSet<&str> = selected_entry_ids.iter().map(|s| s.as_str()).collect();
         return all_entries
             .iter()
             .filter(|e| id_set.contains(e.id.as_str()))
@@ -272,8 +297,7 @@ fn filter_entries(
             .collect();
     }
     if !selected_categories.is_empty() {
-        let cat_set: std::collections::HashSet<&str> =
-            selected_categories.iter().map(|s| s.as_str()).collect();
+        let cat_set: HashSet<&str> = selected_categories.iter().map(|s| s.as_str()).collect();
         return all_entries
             .iter()
             .filter(|e| cat_set.contains(e.category.as_str()))
@@ -296,6 +320,7 @@ struct PreparedExportData {
 
 fn prepare_export_data(
     project_path: &Path,
+    selection_mode: Option<&str>,
     selected_categories: &[String],
     selected_entry_ids: &[String],
 ) -> Result<PreparedExportData, String> {
@@ -315,7 +340,26 @@ fn prepare_export_data(
         .collect();
     let entry_map: HashMap<&str, &Entry> = all_entries.iter().map(|e| (e.id.as_str(), e)).collect();
 
-    let filtered = filter_entries(&all_entries, selected_categories, selected_entry_ids);
+    // Index links by source_id and target_id for O(E + L) lookup
+    let mut outgoing_index: HashMap<&str, Vec<&LinkItem>> = HashMap::new();
+    let mut incoming_index: HashMap<&str, Vec<&LinkItem>> = HashMap::new();
+    for link in &all_links {
+        outgoing_index
+            .entry(link.source_id.as_str())
+            .or_default()
+            .push(link);
+        incoming_index
+            .entry(link.target_id.as_str())
+            .or_default()
+            .push(link);
+    }
+
+    let filtered = filter_entries(
+        &all_entries,
+        selection_mode,
+        selected_categories,
+        selected_entry_ids,
+    );
 
     let enriched: Vec<EnrichedEntry> = filtered
         .iter()
@@ -338,9 +382,10 @@ fn prepare_export_data(
             let mut outgoing = Vec::new();
             let mut incoming = Vec::new();
             let mut continuity_notes = Vec::new();
+            let mut seen_continuity: HashSet<(&str, &str)> = HashSet::new();
 
-            for link in &all_links {
-                if link.source_id == e.id {
+            if let Some(out_links) = outgoing_index.get(e.id.as_str()) {
+                for link in out_links {
                     if let Some(other) = entry_map.get(link.target_id.as_str()) {
                         outgoing.push(ResolvedLink {
                             other_id: other.id.clone(),
@@ -354,11 +399,18 @@ fn prepare_export_data(
                             reverse_label: link.reverse_label.clone(),
                             notes: link.notes.clone(),
                         });
-                        if let Some(note) = compute_pair_continuity(e, other, &cal_map) {
+                        if let Some((pair_key, note)) =
+                            compute_pair_continuity(e, other, &cal_map)
+                            && seen_continuity.insert(pair_key)
+                        {
                             continuity_notes.push(note);
                         }
                     }
-                } else if link.target_id == e.id {
+                }
+            }
+
+            if let Some(in_links) = incoming_index.get(e.id.as_str()) {
+                for link in in_links {
                     if let Some(other) = entry_map.get(link.source_id.as_str()) {
                         incoming.push(ResolvedLink {
                             other_id: other.id.clone(),
@@ -372,7 +424,10 @@ fn prepare_export_data(
                             reverse_label: link.forward_label.clone(),
                             notes: link.notes.clone(),
                         });
-                        if let Some(note) = compute_pair_continuity(e, other, &cal_map) {
+                        if let Some((pair_key, note)) =
+                            compute_pair_continuity(e, other, &cal_map)
+                            && seen_continuity.insert(pair_key)
+                        {
                             continuity_notes.push(note);
                         }
                     }
@@ -424,6 +479,8 @@ fn prepare_export_data(
                 death_display,
                 calendar_name,
                 event_year: e.date.as_ref().and_then(|d| d.year),
+                event_month: e.date.as_ref().and_then(|d| d.month),
+                event_day: e.date.as_ref().and_then(|d| d.day),
                 formatted_date: format_entry_date(e, &calendars),
                 time_elapsed: e
                     .date
@@ -459,7 +516,7 @@ fn prepare_export_data(
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
 
-    // Events sorted chronologically
+    // Events sorted chronologically by (year, month, day, title) — matching frontend compareEntryDates
     let mut events_chronological: Vec<EnrichedEntry> = enriched
         .iter()
         .filter(|e| e.category == "events" || e.event_year.is_some() || !e.formatted_date.is_empty())
@@ -469,6 +526,8 @@ fn prepare_export_data(
         a.event_year
             .unwrap_or(i64::MAX)
             .cmp(&b.event_year.unwrap_or(i64::MAX))
+            .then_with(|| a.event_month.unwrap_or(0).cmp(&b.event_month.unwrap_or(0)))
+            .then_with(|| a.event_day.unwrap_or(0).cmp(&b.event_day.unwrap_or(0)))
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
 
@@ -481,7 +540,7 @@ fn prepare_export_data(
             .cloned()
             .collect();
         if !group_entries.is_empty() {
-            group_entries.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+            group_entries.sort_by_key(|e| e.title.to_lowercase());
             categories_grouped.push(CategoryGroup {
                 id: cat.id.clone(),
                 name: cat.name.clone(),
@@ -491,8 +550,7 @@ fn prepare_export_data(
     }
 
     // Include any uncategorized / custom orphan categories
-    let known_ids: std::collections::HashSet<&str> =
-        meta.categories.iter().map(|c| c.id.as_str()).collect();
+    let known_ids: HashSet<&str> = meta.categories.iter().map(|c| c.id.as_str()).collect();
     let orphan_entries: Vec<EnrichedEntry> = enriched
         .iter()
         .filter(|e| !known_ids.contains(e.category.as_str()))
@@ -506,8 +564,7 @@ fn prepare_export_data(
         });
     }
 
-    let selected_id_set: std::collections::HashSet<&str> =
-        enriched.iter().map(|e| e.id.as_str()).collect();
+    let selected_id_set: HashSet<&str> = enriched.iter().map(|e| e.id.as_str()).collect();
     let links: Vec<EnrichedLink> = all_links
         .iter()
         .filter(|l| {
@@ -551,98 +608,67 @@ fn prepare_export_data(
     })
 }
 
-fn compute_pair_continuity(
-    current: &Entry,
-    other: &Entry,
+fn eval_character_event_continuity<'a>(
+    char_entry: &'a Entry,
+    event_entry: &'a Entry,
+    other_for_note: &'a Entry,
     cal_map: &HashMap<&str, &str>,
-) -> Option<ContinuityNote> {
-    // Check (current = character with lifespan, other = event with year)
-    if let (Some(life), Some(ev_date)) = (&current.lifespan, &other.date) {
-        if let (Some(birth_y), Some(ev_y), Some(c1), Some(c2)) = (
-            life.birth_year,
-            ev_date.year,
-            life.calendar_id.as_deref(),
-            ev_date.calendar_id.as_deref(),
-        ) {
-            if c1 == c2 {
-                let age = ev_y - birth_y;
-                let warning = if ev_y < birth_y {
-                    Some(format!(
-                        "{} appears {} year(s) before birth (Year {})",
-                        current.title,
-                        birth_y - ev_y,
-                        birth_y
-                    ))
-                } else if let Some(death_y) = life.death_year {
-                    if ev_y > death_y {
-                        Some(format!(
-                            "{} appears {} year(s) after death (Year {})",
-                            current.title,
-                            ev_y - death_y,
-                            death_y
-                        ))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                return Some(ContinuityNote {
-                    other_id: other.id.clone(),
-                    other_title: other.title.clone(),
-                    calendar_name: cal_map.get(c1).copied().unwrap_or(c1).to_string(),
-                    event_year: ev_y,
-                    age,
-                    warning,
-                });
-            }
-        }
+) -> Option<((&'a str, &'a str), ContinuityNote)> {
+    let life = char_entry.lifespan.as_ref()?;
+    let ev_date = event_entry.date.as_ref()?;
+    let (Some(birth_y), Some(ev_y), Some(c1), Some(c2)) = (
+        life.birth_year,
+        ev_date.year,
+        life.calendar_id.as_deref(),
+        ev_date.calendar_id.as_deref(),
+    ) else {
+        return None;
+    };
+    if c1 != c2 {
+        return None;
     }
 
-    // Check reverse (current = event with year, other = character with lifespan)
-    if let (Some(ev_date), Some(life)) = (&current.date, &other.lifespan) {
-        if let (Some(birth_y), Some(ev_y), Some(c1), Some(c2)) = (
-            life.birth_year,
-            ev_date.year,
-            ev_date.calendar_id.as_deref(),
-            life.calendar_id.as_deref(),
-        ) {
-            if c1 == c2 {
-                let age = ev_y - birth_y;
-                let warning = if ev_y < birth_y {
-                    Some(format!(
-                        "{} appears {} year(s) before birth (Year {})",
-                        other.title,
-                        birth_y - ev_y,
-                        birth_y
-                    ))
-                } else if let Some(death_y) = life.death_year {
-                    if ev_y > death_y {
-                        Some(format!(
-                            "{} appears {} year(s) after death (Year {})",
-                            other.title,
-                            ev_y - death_y,
-                            death_y
-                        ))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                return Some(ContinuityNote {
-                    other_id: other.id.clone(),
-                    other_title: other.title.clone(),
-                    calendar_name: cal_map.get(c1).copied().unwrap_or(c1).to_string(),
-                    event_year: ev_y,
-                    age,
-                    warning,
-                });
-            }
-        }
-    }
+    let age = ev_y.saturating_sub(birth_y);
+    let warning = if ev_y < birth_y {
+        Some(format!(
+            "{} appears {} year(s) before birth (Year {})",
+            char_entry.title,
+            birth_y.saturating_sub(ev_y),
+            birth_y
+        ))
+    } else if let Some(death_y) = life.death_year
+        && ev_y > death_y
+    {
+        Some(format!(
+            "{} appears {} year(s) after death (Year {})",
+            char_entry.title,
+            ev_y.saturating_sub(death_y),
+            death_y
+        ))
+    } else {
+        None
+    };
 
-    None
+    Some((
+        (char_entry.id.as_str(), event_entry.id.as_str()),
+        ContinuityNote {
+            other_id: other_for_note.id.clone(),
+            other_title: other_for_note.title.clone(),
+            calendar_name: cal_map.get(c1).copied().unwrap_or(c1).to_string(),
+            event_year: ev_y,
+            age,
+            warning,
+        },
+    ))
+}
+
+fn compute_pair_continuity<'a>(
+    current: &'a Entry,
+    other: &'a Entry,
+    cal_map: &HashMap<&str, &str>,
+) -> Option<((&'a str, &'a str), ContinuityNote)> {
+    eval_character_event_continuity(current, other, other, cal_map)
+        .or_else(|| eval_character_event_continuity(other, current, other, cal_map))
 }
 
 fn render_with_tera(template_body: &str, data: &PreparedExportData) -> Result<String, String> {
@@ -667,29 +693,26 @@ fn render_with_tera(template_body: &str, data: &PreparedExportData) -> Result<St
 pub fn preview_template(
     project_path: &Path,
     template_body: &str,
+    selection_mode: Option<&str>,
     selected_categories: &[String],
     selected_entry_ids: &[String],
 ) -> Result<String, String> {
-    let data = prepare_export_data(project_path, selected_categories, selected_entry_ids)?;
+    let data = prepare_export_data(
+        project_path,
+        selection_mode,
+        selected_categories,
+        selected_entry_ids,
+    )?;
     render_with_tera(template_body, &data)
 }
 
-pub fn render_print_html(
+fn render_print_html_from_data(
     project_path: &Path,
-    template_id: &str,
-    selected_categories: &[String],
-    selected_entry_ids: &[String],
+    data: &PreparedExportData,
+    tpl: &ExportTemplate,
     include_images: bool,
 ) -> Result<String, String> {
-    let data = prepare_export_data(project_path, selected_categories, selected_entry_ids)?;
-    let templates = load_all_templates(project_path);
-    let tpl = templates
-        .iter()
-        .find(|t| t.id == template_id)
-        .or_else(|| templates.first())
-        .ok_or_else(|| "No export template found".to_string())?;
-
-    let rendered_md = render_with_tera(&tpl.body, &data)?;
+    let rendered_md = render_with_tera(&tpl.body, data)?;
     let html_body = simple_markdown_to_html(&rendered_md);
 
     let mut images_html = String::new();
@@ -697,18 +720,18 @@ pub fn render_print_html(
         let mut items = Vec::new();
         for entry in &data.entries {
             for att in &entry.attachments {
-                if att.media_type == "image" || att.media_type == "tiff" {
-                    if let Ok(png_bytes) = load_image_as_png_bytes(project_path, &att.path, 900) {
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
-                        items.push(format!(
-                            "<figure><img src=\"data:image/png;base64,{}\" alt=\"{}\" /><figcaption><strong>{}</strong>{}{}</figcaption></figure>",
-                            b64,
-                            escape_html(&att.filename),
-                            escape_html(&entry.title),
-                            if att.caption.is_empty() { "" } else { " — " },
-                            escape_html(&att.caption)
-                        ));
-                    }
+                if (att.media_type == "image" || att.media_type == "tiff")
+                    && let Ok(png_bytes) = load_image_as_png_bytes(project_path, &att.path, 900)
+                {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+                    items.push(format!(
+                        "<figure><img src=\"data:image/png;base64,{}\" alt=\"{}\" /><figcaption><strong>{}</strong>{}{}</figcaption></figure>",
+                        b64,
+                        escape_html(&att.filename),
+                        escape_html(&entry.title),
+                        if att.caption.is_empty() { "" } else { " — " },
+                        escape_html(&att.caption)
+                    ));
                 }
             }
         }
@@ -756,9 +779,34 @@ pub fn render_print_html(
     ))
 }
 
+pub fn render_print_html(
+    project_path: &Path,
+    template_id: &str,
+    selection_mode: Option<&str>,
+    selected_categories: &[String],
+    selected_entry_ids: &[String],
+    include_images: bool,
+) -> Result<String, String> {
+    let data = prepare_export_data(
+        project_path,
+        selection_mode,
+        selected_categories,
+        selected_entry_ids,
+    )?;
+    let templates = load_all_templates(project_path);
+    let tpl = templates
+        .iter()
+        .find(|t| t.id == template_id)
+        .or_else(|| templates.first())
+        .ok_or_else(|| "No export template found".to_string())?;
+
+    render_print_html_from_data(project_path, &data, tpl, include_images)
+}
+
 pub fn run_export(project_path: &Path, req: &ExportRequest) -> Result<ExportResult, String> {
     let data = prepare_export_data(
         project_path,
+        req.selection_mode.as_deref(),
         &req.selected_categories,
         &req.selected_entry_ids,
     )?;
@@ -770,7 +818,9 @@ pub fn run_export(project_path: &Path, req: &ExportRequest) -> Result<ExportResu
         .ok_or_else(|| "No export template found".to_string())?;
 
     let out_path = Path::new(&req.output_path);
-    if let Some(parent) = out_path.parent() {
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create export directory: {}", e))?;
     }
@@ -781,17 +831,17 @@ pub fn run_export(project_path: &Path, req: &ExportRequest) -> Result<ExportResu
             write_text_lf(out_path, &rendered)?;
         }
         "html" => {
-            let html = render_print_html(
-                project_path,
-                &req.template_id,
-                &req.selected_categories,
-                &req.selected_entry_ids,
-                req.include_images,
-            )?;
+            let html = render_print_html_from_data(project_path, &data, tpl, req.include_images)?;
             write_text_lf(out_path, &html)?;
         }
         "docx" => {
-            export_docx(project_path, out_path, &data, req.include_images)?;
+            export_docx(
+                project_path,
+                out_path,
+                &data,
+                &req.template_id,
+                req.include_images,
+            )?;
         }
         "xlsx" => {
             export_xlsx(out_path, &data, &req.excel_mode)?;
@@ -823,11 +873,7 @@ fn load_image_as_png_bytes(
     rel_path: &str,
     max_dim: u32,
 ) -> Result<Vec<u8>, String> {
-    let clean = rel_path.replace('\\', "/");
-    if clean.contains("..") {
-        return Err("Invalid asset path".to_string());
-    }
-    let abs = project_path.join(&clean);
+    let abs = resolve_safe_project_subpath(project_path, rel_path, Some("assets/"))?;
     let img = image::open(&abs).map_err(|e| format!("Image open error: {}", e))?;
     let resized = if img.width() > max_dim || img.height() > max_dim {
         img.thumbnail(max_dim, max_dim)
@@ -845,61 +891,74 @@ fn export_docx(
     project_path: &Path,
     output_path: &Path,
     data: &PreparedExportData,
+    template_id: &str,
     include_images: bool,
 ) -> Result<(), String> {
     let mut docx = Docx::new();
 
+    let subtitle_suffix = match template_id {
+        "formatted-character-sketch" => " — Character Dossiers",
+        "chronological-event-log" => " — Chronological Event Log",
+        _ => "",
+    };
+
     // Title Banner
     docx = docx.add_paragraph(
-        Paragraph::new()
-            .align(AlignmentType::Center)
-            .add_run(
-                Run::new()
-                    .add_text(&data.meta.title)
-                    .bold()
-                    .size(52)
-                    .color("1E1B4B"),
-            ),
+        Paragraph::new().align(AlignmentType::Center).add_run(
+            Run::new()
+                .add_text(format!("{}{}", data.meta.title, subtitle_suffix))
+                .bold()
+                .size(52)
+                .color("1E1B4B"),
+        ),
     );
     if !data.meta.author.is_empty() {
         docx = docx.add_paragraph(
-            Paragraph::new()
-                .align(AlignmentType::Center)
-                .add_run(
-                    Run::new()
-                        .add_text(format!("By {}", data.meta.author))
-                        .italic()
-                        .size(24)
-                        .color("4B5563"),
-                ),
+            Paragraph::new().align(AlignmentType::Center).add_run(
+                Run::new()
+                    .add_text(format!("By {}", data.meta.author))
+                    .italic()
+                    .size(24)
+                    .color("4B5563"),
+            ),
         );
     }
     if !data.meta.description.is_empty() {
         docx = docx.add_paragraph(
-            Paragraph::new()
-                .align(AlignmentType::Center)
-                .add_run(
-                    Run::new()
-                        .add_text(&data.meta.description)
-                        .size(22)
-                        .color("374151"),
-                ),
+            Paragraph::new().align(AlignmentType::Center).add_run(
+                Run::new()
+                    .add_text(&data.meta.description)
+                    .size(22)
+                    .color("374151"),
+            ),
         );
     }
     docx = docx.add_paragraph(
-        Paragraph::new()
-            .align(AlignmentType::Center)
-            .add_run(
-                Run::new()
-                    .add_text(format!("Generated {}", data.generated_at))
-                    .size(18)
-                    .color("6B7280"),
-            ),
+        Paragraph::new().align(AlignmentType::Center).add_run(
+            Run::new()
+                .add_text(format!("Generated {}", data.generated_at))
+                .size(18)
+                .color("6B7280"),
+        ),
     );
     docx = docx.add_paragraph(Paragraph::new());
 
-    // Entries grouped by category
-    for group in &data.categories_grouped {
+    // Build section groups according to selected built-in template mode
+    let groups: Vec<CategoryGroup> = match template_id {
+        "formatted-character-sketch" => vec![CategoryGroup {
+            id: "characters".to_string(),
+            name: "Characters".to_string(),
+            entries: data.characters.clone(),
+        }],
+        "chronological-event-log" => vec![CategoryGroup {
+            id: "events".to_string(),
+            name: "Chronological Event Log".to_string(),
+            entries: data.events_chronological.clone(),
+        }],
+        _ => data.categories_grouped.clone(),
+    };
+
+    for group in &groups {
         docx = docx.add_paragraph(
             Paragraph::new().add_run(
                 Run::new()
@@ -911,6 +970,18 @@ fn export_docx(
         );
 
         for entry in &group.entries {
+            if template_id == "chronological-event-log" && !entry.time_elapsed.is_empty() {
+                docx = docx.add_paragraph(
+                    Paragraph::new().add_run(
+                        Run::new()
+                            .add_text(format!("[ {} ]", entry.time_elapsed))
+                            .italic()
+                            .size(20)
+                            .color("B45309"),
+                    ),
+                );
+            }
+
             docx = docx.add_paragraph(
                 Paragraph::new().add_run(
                     Run::new()
@@ -1006,7 +1077,10 @@ fn export_docx(
                         Paragraph::new()
                             .add_run(Run::new().add_text(h).bold().size(26).color("111827")),
                     );
-                } else if let Some(b) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+                } else if let Some(b) = trimmed
+                    .strip_prefix("- ")
+                    .or_else(|| trimmed.strip_prefix("* "))
+                {
                     docx = docx.add_paragraph(
                         Paragraph::new().add_run(Run::new().add_text(format!("• {}", b)).size(21)),
                     );
@@ -1044,24 +1118,7 @@ fn export_docx(
                         Paragraph::new().add_run(Run::new().add_text("Notes").bold().size(19)),
                     ),
                 ])];
-                for l in &entry.outgoing_links {
-                    rel_rows.push(TableRow::new(vec![
-                        TableCell::new().add_paragraph(
-                            Paragraph::new().add_run(Run::new().add_text(&l.label).size(19)),
-                        ),
-                        TableCell::new().add_paragraph(
-                            Paragraph::new().add_run(
-                                Run::new()
-                                    .add_text(format!("{} ({})", l.other_title, l.other_category))
-                                    .size(19),
-                            ),
-                        ),
-                        TableCell::new().add_paragraph(
-                            Paragraph::new().add_run(Run::new().add_text(&l.notes).size(19)),
-                        ),
-                    ]));
-                }
-                for l in &entry.incoming_links {
+                for l in entry.outgoing_links.iter().chain(entry.incoming_links.iter()) {
                     rel_rows.push(TableRow::new(vec![
                         TableCell::new().add_paragraph(
                             Paragraph::new().add_run(Run::new().add_text(&l.label).size(19)),
@@ -1113,28 +1170,28 @@ fn export_docx(
             // Embedded Images from assets/
             if include_images {
                 for att in &entry.attachments {
-                    if att.media_type == "image" || att.media_type == "tiff" {
-                        if let Ok(png_bytes) = load_image_as_png_bytes(project_path, &att.path, 1000) {
-                            let (w_emu, h_emu) = compute_docx_emu_size(&png_bytes, 460);
-                            let pic = Pic::new(&png_bytes).size(w_emu, h_emu);
-                            docx = docx.add_paragraph(
-                                Paragraph::new().add_run(Run::new().add_image(pic)),
-                            );
-                            let caption = if att.caption.is_empty() {
-                                att.filename.clone()
-                            } else {
-                                format!("{} — {}", att.filename, att.caption)
-                            };
-                            docx = docx.add_paragraph(
-                                Paragraph::new().add_run(
-                                    Run::new()
-                                        .add_text(caption)
-                                        .italic()
-                                        .size(18)
-                                        .color("6B7280"),
-                                ),
-                            );
-                        }
+                    if (att.media_type == "image" || att.media_type == "tiff")
+                        && let Ok(png_bytes) = load_image_as_png_bytes(project_path, &att.path, 1000)
+                    {
+                        let (w_emu, h_emu) = compute_docx_emu_size(&png_bytes, 460);
+                        let pic = Pic::new(&png_bytes).size(w_emu, h_emu);
+                        docx = docx.add_paragraph(
+                            Paragraph::new().add_run(Run::new().add_image(pic)),
+                        );
+                        let caption = if att.caption.is_empty() {
+                            att.filename.clone()
+                        } else {
+                            format!("{} — {}", att.filename, att.caption)
+                        };
+                        docx = docx.add_paragraph(
+                            Paragraph::new().add_run(
+                                Run::new()
+                                    .add_text(caption)
+                                    .italic()
+                                    .size(18)
+                                    .color("6B7280"),
+                            ),
+                        );
                     }
                 }
             }
@@ -1169,7 +1226,7 @@ fn compute_docx_emu_size(png_bytes: &[u8], max_px_width: u32) -> (u32, u32) {
     }
 }
 
-fn sanitize_sheet_name(name: &str, used: &mut std::collections::HashSet<String>) -> String {
+fn sanitize_sheet_name(name: &str, used: &mut HashSet<String>) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| match c {
@@ -1202,11 +1259,37 @@ fn format_custom_fields_inline(fields: &[crate::models::CustomField]) -> String 
         .join(" | ")
 }
 
+fn write_excel_str(
+    sheet: &mut Worksheet,
+    row: u32,
+    col: u16,
+    text: &str,
+    fmt: &Format,
+) -> Result<(), XlsxError> {
+    if text.chars().count() <= EXCEL_MAX_CELL_CHARS {
+        sheet.write_string_with_format(row, col, text, fmt)?;
+    } else {
+        let mut truncated: String = text.chars().take(EXCEL_MAX_CELL_CHARS - 1).collect();
+        truncated.push('…');
+        sheet.write_string_with_format(row, col, &truncated, fmt)?;
+    }
+    Ok(())
+}
+
 fn export_xlsx(
     output_path: &Path,
     data: &PreparedExportData,
     excel_mode: &str,
 ) -> Result<(), String> {
+    export_xlsx_inner(output_path, data, excel_mode)
+        .map_err(|e| format!("Failed to generate XLSX workbook: {}", e))
+}
+
+fn export_xlsx_inner(
+    output_path: &Path,
+    data: &PreparedExportData,
+    excel_mode: &str,
+) -> Result<(), XlsxError> {
     let mut workbook = Workbook::new();
 
     let header_fmt = Format::new()
@@ -1221,9 +1304,7 @@ fn export_xlsx(
 
     if excel_mode == "flat_table" {
         let sheet = workbook.add_worksheet();
-        sheet
-            .set_name("Story Bible Entries")
-            .map_err(|e| e.to_string())?;
+        sheet.set_name("Story Bible Entries")?;
 
         let headers = [
             "ID",
@@ -1245,61 +1326,58 @@ fn export_xlsx(
             18.0, 28.0, 16.0, 14.0, 20.0, 10.0, 22.0, 20.0, 22.0, 38.0, 42.0, 10.0, 12.0, 22.0,
         ];
         for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-            sheet
-                .write_string_with_format(0, c as u16, *h, &header_fmt)
-                .map_err(|e| e.to_string())?;
-            sheet
-                .set_column_width(c as u16, *w)
-                .map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
+            sheet.set_column_width(c as u16, *w)?;
         }
 
         for (i, e) in data.entries.iter().enumerate() {
             let r = (i + 1) as u32;
-            let _ = sheet.write_string_with_format(r, 0, &e.id, &cell_fmt);
-            let _ = sheet.write_string_with_format(r, 1, &e.title, &bold_fmt);
-            let _ = sheet.write_string_with_format(r, 2, &e.category_name, &cell_fmt);
-            let _ = sheet.write_string_with_format(r, 3, &e.character_tier, &cell_fmt);
-            let _ = sheet.write_string_with_format(r, 4, &e.calendar_name, &cell_fmt);
+            write_excel_str(sheet, r, 0, &e.id, &cell_fmt)?;
+            write_excel_str(sheet, r, 1, &e.title, &bold_fmt)?;
+            write_excel_str(sheet, r, 2, &e.category_name, &cell_fmt)?;
+            write_excel_str(sheet, r, 3, &e.character_tier, &cell_fmt)?;
+            write_excel_str(sheet, r, 4, &e.calendar_name, &cell_fmt)?;
             if let Some(y) = e.event_year {
-                let _ = sheet.write_number_with_format(r, 5, y as f64, &cell_fmt);
+                sheet.write_number_with_format(r, 5, y as f64, &cell_fmt)?;
             }
-            let _ = sheet.write_string_with_format(r, 6, &e.formatted_date, &cell_fmt);
-            let _ = sheet.write_string_with_format(r, 7, &e.time_elapsed, &cell_fmt);
-            let _ = sheet.write_string_with_format(r, 8, &e.tags.join(", "), &cell_fmt);
-            let _ = sheet.write_string_with_format(r, 9, &e.summary, &cell_fmt);
-            let _ = sheet.write_string_with_format(
+            write_excel_str(sheet, r, 6, &e.formatted_date, &cell_fmt)?;
+            write_excel_str(sheet, r, 7, &e.time_elapsed, &cell_fmt)?;
+            write_excel_str(sheet, r, 8, &e.tags.join(", "), &cell_fmt)?;
+            write_excel_str(sheet, r, 9, &e.summary, &cell_fmt)?;
+            write_excel_str(
+                sheet,
                 r,
                 10,
                 &format_custom_fields_inline(&e.custom_fields),
                 &cell_fmt,
-            );
-            let _ = sheet.write_number_with_format(
+            )?;
+            sheet.write_number_with_format(
                 r,
                 11,
                 (e.outgoing_links.len() + e.incoming_links.len()) as f64,
                 &cell_fmt,
-            );
-            let _ = sheet.write_number_with_format(r, 12, e.attachments.len() as f64, &cell_fmt);
-            let _ = sheet.write_string_with_format(r, 13, &e.updated_at, &cell_fmt);
+            )?;
+            sheet.write_number_with_format(r, 12, e.attachments.len() as f64, &cell_fmt)?;
+            write_excel_str(sheet, r, 13, &e.updated_at, &cell_fmt)?;
         }
 
-        let _ = sheet.set_freeze_panes(1, 0);
+        sheet.set_freeze_panes(1, 0)?;
         let last_row = data.entries.len().max(1) as u32;
-        let _ = sheet.autofilter(0, 0, last_row, (headers.len() - 1) as u16);
+        sheet.autofilter(0, 0, last_row, (headers.len() - 1) as u16)?;
     } else {
         // Multi-tab workbook
-        let mut used_names = std::collections::HashSet::new();
+        let mut used_names = HashSet::new();
 
         // 1. Overview Sheet
         {
             let sheet = workbook.add_worksheet();
             let name = sanitize_sheet_name("Overview", &mut used_names);
-            let _ = sheet.set_name(&name);
-            let _ = sheet.set_column_width(0, 22.0);
-            let _ = sheet.set_column_width(1, 56.0);
+            sheet.set_name(&name)?;
+            sheet.set_column_width(0, 22.0)?;
+            sheet.set_column_width(1, 56.0)?;
 
-            let _ = sheet.write_string_with_format(0, 0, "Field", &header_fmt);
-            let _ = sheet.write_string_with_format(0, 1, "Value", &header_fmt);
+            sheet.write_string_with_format(0, 0, "Field", &header_fmt)?;
+            sheet.write_string_with_format(0, 1, "Value", &header_fmt)?;
             let overview_rows = [
                 ("Project Title", data.meta.title.clone()),
                 ("Author", data.meta.author.clone()),
@@ -1311,8 +1389,8 @@ fn export_xlsx(
             ];
             for (idx, (k, v)) in overview_rows.iter().enumerate() {
                 let r = (idx + 1) as u32;
-                let _ = sheet.write_string_with_format(r, 0, *k, &bold_fmt);
-                let _ = sheet.write_string_with_format(r, 1, v, &cell_fmt);
+                write_excel_str(sheet, r, 0, k, &bold_fmt)?;
+                write_excel_str(sheet, r, 1, v, &cell_fmt)?;
             }
         }
 
@@ -1320,7 +1398,7 @@ fn export_xlsx(
         {
             let sheet = workbook.add_worksheet();
             let name = sanitize_sheet_name("Characters", &mut used_names);
-            let _ = sheet.set_name(&name);
+            sheet.set_name(&name)?;
             let headers = [
                 "Title",
                 "Tier",
@@ -1334,28 +1412,29 @@ fn export_xlsx(
             ];
             let widths = [26.0, 14.0, 20.0, 12.0, 12.0, 22.0, 38.0, 40.0, 36.0];
             for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-                let _ = sheet.write_string_with_format(0, c as u16, *h, &header_fmt);
-                let _ = sheet.set_column_width(c as u16, *w);
+                sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
+                sheet.set_column_width(c as u16, *w)?;
             }
             for (i, e) in data.characters.iter().enumerate() {
                 let r = (i + 1) as u32;
-                let _ = sheet.write_string_with_format(r, 0, &e.title, &bold_fmt);
-                let _ = sheet.write_string_with_format(r, 1, &e.character_tier, &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 2, &e.calendar_name, &cell_fmt);
+                write_excel_str(sheet, r, 0, &e.title, &bold_fmt)?;
+                write_excel_str(sheet, r, 1, &e.character_tier, &cell_fmt)?;
+                write_excel_str(sheet, r, 2, &e.calendar_name, &cell_fmt)?;
                 if let Some(b) = e.birth_year {
-                    let _ = sheet.write_number_with_format(r, 3, b as f64, &cell_fmt);
+                    sheet.write_number_with_format(r, 3, b as f64, &cell_fmt)?;
                 }
                 if let Some(d) = e.death_year {
-                    let _ = sheet.write_number_with_format(r, 4, d as f64, &cell_fmt);
+                    sheet.write_number_with_format(r, 4, d as f64, &cell_fmt)?;
                 }
-                let _ = sheet.write_string_with_format(r, 5, &e.tags.join(", "), &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 6, &e.summary, &cell_fmt);
-                let _ = sheet.write_string_with_format(
+                write_excel_str(sheet, r, 5, &e.tags.join(", "), &cell_fmt)?;
+                write_excel_str(sheet, r, 6, &e.summary, &cell_fmt)?;
+                write_excel_str(
+                    sheet,
                     r,
                     7,
                     &format_custom_fields_inline(&e.custom_fields),
                     &cell_fmt,
-                );
+                )?;
                 let rel_summary = e
                     .outgoing_links
                     .iter()
@@ -1367,22 +1446,22 @@ fn export_xlsx(
                     )
                     .collect::<Vec<_>>()
                     .join("; ");
-                let _ = sheet.write_string_with_format(r, 8, &rel_summary, &cell_fmt);
+                write_excel_str(sheet, r, 8, &rel_summary, &cell_fmt)?;
             }
-            let _ = sheet.set_freeze_panes(1, 0);
-            let _ = sheet.autofilter(
+            sheet.set_freeze_panes(1, 0)?;
+            sheet.autofilter(
                 0,
                 0,
                 data.characters.len().max(1) as u32,
                 (headers.len() - 1) as u16,
-            );
+            )?;
         }
 
         // 3. Timeline Sheet
         {
             let sheet = workbook.add_worksheet();
             let name = sanitize_sheet_name("Timeline", &mut used_names);
-            let _ = sheet.set_name(&name);
+            sheet.set_name(&name)?;
             let headers = [
                 "Event",
                 "Calendar",
@@ -1396,18 +1475,18 @@ fn export_xlsx(
             ];
             let widths = [28.0, 20.0, 10.0, 22.0, 20.0, 32.0, 36.0, 38.0, 36.0];
             for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-                let _ = sheet.write_string_with_format(0, c as u16, *h, &header_fmt);
-                let _ = sheet.set_column_width(c as u16, *w);
+                sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
+                sheet.set_column_width(c as u16, *w)?;
             }
             for (i, ev) in data.events_chronological.iter().enumerate() {
                 let r = (i + 1) as u32;
-                let _ = sheet.write_string_with_format(r, 0, &ev.title, &bold_fmt);
-                let _ = sheet.write_string_with_format(r, 1, &ev.calendar_name, &cell_fmt);
+                write_excel_str(sheet, r, 0, &ev.title, &bold_fmt)?;
+                write_excel_str(sheet, r, 1, &ev.calendar_name, &cell_fmt)?;
                 if let Some(y) = ev.event_year {
-                    let _ = sheet.write_number_with_format(r, 2, y as f64, &cell_fmt);
+                    sheet.write_number_with_format(r, 2, y as f64, &cell_fmt)?;
                 }
-                let _ = sheet.write_string_with_format(r, 3, &ev.formatted_date, &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 4, &ev.time_elapsed, &cell_fmt);
+                write_excel_str(sheet, r, 3, &ev.formatted_date, &cell_fmt)?;
+                write_excel_str(sheet, r, 4, &ev.time_elapsed, &cell_fmt)?;
                 let ages = ev
                     .continuity_notes
                     .iter()
@@ -1420,23 +1499,24 @@ fn export_xlsx(
                     .filter_map(|n| n.warning.clone())
                     .collect::<Vec<_>>()
                     .join("; ");
-                let _ = sheet.write_string_with_format(r, 5, &ages, &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 6, &warnings, &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 7, &ev.summary, &cell_fmt);
-                let _ = sheet.write_string_with_format(
+                write_excel_str(sheet, r, 5, &ages, &cell_fmt)?;
+                write_excel_str(sheet, r, 6, &warnings, &cell_fmt)?;
+                write_excel_str(sheet, r, 7, &ev.summary, &cell_fmt)?;
+                write_excel_str(
+                    sheet,
                     r,
                     8,
                     &format_custom_fields_inline(&ev.custom_fields),
                     &cell_fmt,
-                );
+                )?;
             }
-            let _ = sheet.set_freeze_panes(1, 0);
-            let _ = sheet.autofilter(
+            sheet.set_freeze_panes(1, 0)?;
+            sheet.autofilter(
                 0,
                 0,
                 data.events_chronological.len().max(1) as u32,
                 (headers.len() - 1) as u16,
-            );
+            )?;
         }
 
         // 4. Category sheets for Places, Factions, Items, Lore, Plot Arcs, Custom Categories
@@ -1446,41 +1526,42 @@ fn export_xlsx(
             }
             let sheet = workbook.add_worksheet();
             let name = sanitize_sheet_name(&group.name, &mut used_names);
-            let _ = sheet.set_name(&name);
+            sheet.set_name(&name)?;
             let headers = ["Title", "Tags", "Summary", "Custom Fields", "Notes", "Updated At"];
             let widths = [28.0, 22.0, 38.0, 42.0, 48.0, 22.0];
             for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-                let _ = sheet.write_string_with_format(0, c as u16, *h, &header_fmt);
-                let _ = sheet.set_column_width(c as u16, *w);
+                sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
+                sheet.set_column_width(c as u16, *w)?;
             }
             for (i, e) in group.entries.iter().enumerate() {
                 let r = (i + 1) as u32;
-                let _ = sheet.write_string_with_format(r, 0, &e.title, &bold_fmt);
-                let _ = sheet.write_string_with_format(r, 1, &e.tags.join(", "), &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 2, &e.summary, &cell_fmt);
-                let _ = sheet.write_string_with_format(
+                write_excel_str(sheet, r, 0, &e.title, &bold_fmt)?;
+                write_excel_str(sheet, r, 1, &e.tags.join(", "), &cell_fmt)?;
+                write_excel_str(sheet, r, 2, &e.summary, &cell_fmt)?;
+                write_excel_str(
+                    sheet,
                     r,
                     3,
                     &format_custom_fields_inline(&e.custom_fields),
                     &cell_fmt,
-                );
-                let _ = sheet.write_string_with_format(r, 4, &e.body, &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 5, &e.updated_at, &cell_fmt);
+                )?;
+                write_excel_str(sheet, r, 4, &e.body, &cell_fmt)?;
+                write_excel_str(sheet, r, 5, &e.updated_at, &cell_fmt)?;
             }
-            let _ = sheet.set_freeze_panes(1, 0);
-            let _ = sheet.autofilter(
+            sheet.set_freeze_panes(1, 0)?;
+            sheet.autofilter(
                 0,
                 0,
                 group.entries.len().max(1) as u32,
                 (headers.len() - 1) as u16,
-            );
+            )?;
         }
 
         // 5. Relationships Sheet
         {
             let sheet = workbook.add_worksheet();
             let name = sanitize_sheet_name("Relationships", &mut used_names);
-            let _ = sheet.set_name(&name);
+            sheet.set_name(&name)?;
             let headers = [
                 "Source Entry",
                 "Source Category",
@@ -1492,36 +1573,34 @@ fn export_xlsx(
             ];
             let widths = [26.0, 16.0, 20.0, 26.0, 16.0, 20.0, 36.0];
             for (c, (h, w)) in headers.iter().zip(widths.iter()).enumerate() {
-                let _ = sheet.write_string_with_format(0, c as u16, *h, &header_fmt);
-                let _ = sheet.set_column_width(c as u16, *w);
+                sheet.write_string_with_format(0, c as u16, *h, &header_fmt)?;
+                sheet.set_column_width(c as u16, *w)?;
             }
             for (i, l) in data.links.iter().enumerate() {
                 let r = (i + 1) as u32;
-                let _ = sheet.write_string_with_format(r, 0, &l.source_title, &bold_fmt);
-                let _ = sheet.write_string_with_format(r, 1, &l.source_category, &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 2, &l.forward_label, &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 3, &l.target_title, &bold_fmt);
-                let _ = sheet.write_string_with_format(r, 4, &l.target_category, &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 5, &l.reverse_label, &cell_fmt);
-                let _ = sheet.write_string_with_format(r, 6, &l.notes, &cell_fmt);
+                write_excel_str(sheet, r, 0, &l.source_title, &bold_fmt)?;
+                write_excel_str(sheet, r, 1, &l.source_category, &cell_fmt)?;
+                write_excel_str(sheet, r, 2, &l.forward_label, &cell_fmt)?;
+                write_excel_str(sheet, r, 3, &l.target_title, &bold_fmt)?;
+                write_excel_str(sheet, r, 4, &l.target_category, &cell_fmt)?;
+                write_excel_str(sheet, r, 5, &l.reverse_label, &cell_fmt)?;
+                write_excel_str(sheet, r, 6, &l.notes, &cell_fmt)?;
             }
-            let _ = sheet.set_freeze_panes(1, 0);
-            let _ = sheet.autofilter(
+            sheet.set_freeze_panes(1, 0)?;
+            sheet.autofilter(
                 0,
                 0,
                 data.links.len().max(1) as u32,
                 (headers.len() - 1) as u16,
-            );
+            )?;
         }
     }
 
-    workbook
-        .save(output_path)
-        .map_err(|e| format!("Failed to save XLSX workbook: {}", e))?;
+    workbook.save(output_path)?;
     Ok(())
 }
 
-/// Pure-Rust self-contained PDF 1.4 writer using standard Type1 Helvetica fonts (zero external font deps).
+/// Pure-Rust self-contained PDF 1.4 writer using standard Type1 Helvetica fonts (WinAnsiEncoding).
 fn export_pure_rust_pdf(output_path: &Path, title: &str, markdown: &str) -> Result<(), String> {
     #[derive(Clone)]
     struct PdfLine {
@@ -1577,7 +1656,10 @@ fn export_pure_rust_pdf(output_path: &Path, title: &str, markdown: &str) -> Resu
             ("F2", 11.0, margin_left, strip_md_inline(h), 6.0, 2.0, false)
         } else if let Some(q) = trimmed.strip_prefix("> ") {
             ("F3", 10.0, margin_left + 14.0, strip_md_inline(q), 2.0, 3.0, false)
-        } else if let Some(b) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+        } else if let Some(b) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
             (
                 "F1",
                 10.0,
@@ -1614,7 +1696,8 @@ fn export_pure_rust_pdf(output_path: &Path, title: &str, markdown: &str) -> Resu
     let bottom_margin = 56.0;
 
     for line in &lines {
-        let needed = line.space_before + line.size + line.space_after + if line.rule_below { 4.0 } else { 0.0 };
+        let needed =
+            line.space_before + line.size + line.space_after + if line.rule_below { 4.0 } else { 0.0 };
         if y - needed < bottom_margin {
             pages.push(current_ops);
             current_ops = String::new();
@@ -1660,8 +1743,6 @@ fn export_pure_rust_pdf(output_path: &Path, title: &str, markdown: &str) -> Resu
     }
 
     // Assemble PDF objects
-    // 1: Catalog, 2: Pages, 3: F1 Helvetica, 4: F2 Helvetica-Bold, 5: F3 Helvetica-Oblique
-    // For each page i: content stream = 6 + i*2, page obj = 7 + i*2
     let mut objects: Vec<String> = Vec::new();
     objects.push("<< /Type /Catalog /Pages 2 0 R >>".to_string());
 
@@ -1730,40 +1811,76 @@ fn strip_md_inline(input: &str) -> String {
         .replace('–', "-")
         .replace('—', "--")
         .replace('•', "-")
+        .replace('…', "...")
+        .replace(['‘', '’'], "'")
+        .replace(['“', '”'], "\"")
         .replace('⏱', "[Time]")
         .replace('⚠', "[WARNING]")
 }
 
+/// Encode string into PDF literal string supporting full WinAnsiEncoding (ASCII + Latin-1 0xA0..=0xFF).
 fn escape_pdf_string(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
-        let ascii_ch = if ch.is_ascii() { ch } else { ' ' };
-        match ascii_ch {
-            '\\' => out.push_str("\\\\"),
-            '(' => out.push_str("\\("),
-            ')' => out.push_str("\\)"),
-            c if c.is_control() => out.push(' '),
-            c => out.push(c),
+        let code = ch as u32;
+        if code <= 0x7F {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '(' => out.push_str("\\("),
+                ')' => out.push_str("\\)"),
+                c if c.is_control() => out.push(' '),
+                c => out.push(c),
+            }
+        } else if (0xA0..=0xFF).contains(&code) {
+            out.push_str(&format!("\\{:03o}", code));
+        } else {
+            out.push('?');
         }
     }
     out
 }
 
 fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
-    if text.len() <= max_chars {
+    let max_chars = max_chars.max(8);
+    if text.chars().count() <= max_chars {
         return vec![text.to_string()];
     }
     let mut out = Vec::new();
     let mut current = String::new();
+    let mut current_len = 0usize;
+
     for word in text.split_whitespace() {
+        let word_len = word.chars().count();
+        if word_len > max_chars {
+            if !current.is_empty() {
+                out.push(current);
+                current = String::new();
+                current_len = 0;
+            }
+            let chars: Vec<char> = word.chars().collect();
+            for chunk in chars.chunks(max_chars) {
+                let s: String = chunk.iter().collect();
+                if chunk.len() == max_chars {
+                    out.push(s);
+                } else {
+                    current = s;
+                    current_len = chunk.len();
+                }
+            }
+            continue;
+        }
+
         if current.is_empty() {
             current.push_str(word);
-        } else if current.len() + 1 + word.len() <= max_chars {
+            current_len = word_len;
+        } else if current_len + 1 + word_len <= max_chars {
             current.push(' ');
             current.push_str(word);
+            current_len += 1 + word_len;
         } else {
             out.push(current);
             current = word.to_string();
+            current_len = word_len;
         }
     }
     if !current.is_empty() {
@@ -1782,41 +1899,56 @@ fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn is_markdown_table_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !(trimmed.starts_with('|') && trimmed.ends_with('|')) {
+        return false;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    !inner.is_empty()
+        && inner.contains('-')
+        && inner
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
 fn simple_markdown_to_html(md: &str) -> String {
     let mut out = String::new();
     let mut in_ul = false;
     let mut in_table = false;
 
+    let close_ul = |out: &mut String, in_ul: &mut bool| {
+        if *in_ul {
+            out.push_str("</ul>\n");
+            *in_ul = false;
+        }
+    };
+    let close_table = |out: &mut String, in_table: &mut bool| {
+        if *in_table {
+            out.push_str("</tbody></table>\n");
+            *in_table = false;
+        }
+    };
+
     for line in md.lines() {
         let t = line.trim();
         if t.is_empty() {
-            if in_ul {
-                out.push_str("</ul>\n");
-                in_ul = false;
-            }
-            if in_table {
-                out.push_str("</tbody></table>\n");
-                in_table = false;
-            }
+            close_ul(&mut out, &mut in_ul);
+            close_table(&mut out, &mut in_table);
             continue;
         }
-        if t == "---" {
-            if in_ul {
-                out.push_str("</ul>\n");
-                in_ul = false;
-            }
+        if t == "---" || t == "***" {
+            close_ul(&mut out, &mut in_ul);
+            close_table(&mut out, &mut in_table);
             out.push_str("<hr />\n");
             continue;
         }
         if t.starts_with('|') && t.ends_with('|') {
-            if t.contains(":---") || t.contains("---") {
+            close_ul(&mut out, &mut in_ul);
+            if is_markdown_table_separator(t) {
                 continue;
             }
-            let cells: Vec<&str> = t
-                .trim_matches('|')
-                .split('|')
-                .map(|c| c.trim())
-                .collect();
+            let cells: Vec<&str> = t.trim_matches('|').split('|').map(|c| c.trim()).collect();
             if !in_table {
                 out.push_str("<table><thead><tr>");
                 for c in &cells {
@@ -1832,20 +1964,24 @@ fn simple_markdown_to_html(md: &str) -> String {
                 out.push_str("</tr>\n");
             }
             continue;
-        } else if in_table {
-            out.push_str("</tbody></table>\n");
-            in_table = false;
+        } else {
+            close_table(&mut out, &mut in_table);
         }
 
         if let Some(h) = t.strip_prefix("#### ") {
+            close_ul(&mut out, &mut in_ul);
             out.push_str(&format!("<h4>{}</h4>\n", format_inline_html(h)));
         } else if let Some(h) = t.strip_prefix("### ") {
+            close_ul(&mut out, &mut in_ul);
             out.push_str(&format!("<h3>{}</h3>\n", format_inline_html(h)));
         } else if let Some(h) = t.strip_prefix("## ") {
+            close_ul(&mut out, &mut in_ul);
             out.push_str(&format!("<h2>{}</h2>\n", format_inline_html(h)));
         } else if let Some(h) = t.strip_prefix("# ") {
+            close_ul(&mut out, &mut in_ul);
             out.push_str(&format!("<h1>{}</h1>\n", format_inline_html(h)));
         } else if let Some(q) = t.strip_prefix("> ") {
+            close_ul(&mut out, &mut in_ul);
             out.push_str(&format!("<blockquote>{}</blockquote>\n", format_inline_html(q)));
         } else if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
             if !in_ul {
@@ -1854,41 +1990,60 @@ fn simple_markdown_to_html(md: &str) -> String {
             }
             out.push_str(&format!("<li>{}</li>\n", format_inline_html(item)));
         } else {
-            if in_ul {
-                out.push_str("</ul>\n");
-                in_ul = false;
-            }
+            close_ul(&mut out, &mut in_ul);
             out.push_str(&format!("<p>{}</p>\n", format_inline_html(t)));
         }
     }
-    if in_ul {
-        out.push_str("</ul>\n");
+    close_ul(&mut out, &mut in_ul);
+    close_table(&mut out, &mut in_table);
+    out
+}
+
+fn format_delimited(input: &str, delim: &str, open_tag: &str, close_tag: &str) -> String {
+    let parts: Vec<&str> = input.split(delim).collect();
+    if parts.len() < 3 {
+        return input.to_string();
     }
-    if in_table {
-        out.push_str("</tbody></table>\n");
+    let mut out = String::with_capacity(input.len() + 16);
+    let mut open = false;
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            if open {
+                out.push_str(close_tag);
+            } else {
+                out.push_str(open_tag);
+            }
+            open = !open;
+        }
+        out.push_str(part);
+    }
+    if open {
+        out.push_str(close_tag);
     }
     out
 }
 
+/// Renders escaped inline `code`, **bold**, and *italic* without corrupting code spans.
 fn format_inline_html(s: &str) -> String {
     let escaped = escape_html(s);
-    // Basic **bold** and `code` rendering
-    let mut result = String::new();
-    let mut bold_open = false;
-    let parts: Vec<&str> = escaped.split("**").collect();
-    for (idx, part) in parts.iter().enumerate() {
-        if idx > 0 {
-            if bold_open {
-                result.push_str("</strong>");
-            } else {
-                result.push_str("<strong>");
-            }
-            bold_open = !bold_open;
+    let mut out = String::with_capacity(escaped.len() + 16);
+    let code_parts: Vec<&str> = escaped.split('`').collect();
+    let has_paired_code = code_parts.len() >= 3;
+
+    if !has_paired_code {
+        let bolded = format_delimited(&escaped, "**", "<strong>", "</strong>");
+        return format_delimited(&bolded, "*", "<em>", "</em>");
+    }
+
+    for (idx, seg) in code_parts.iter().enumerate() {
+        if idx % 2 == 1 && idx + 1 < code_parts.len() {
+            out.push_str("<code>");
+            out.push_str(seg);
+            out.push_str("</code>");
+        } else {
+            let bolded = format_delimited(seg, "**", "<strong>", "</strong>");
+            out.push_str(&format_delimited(&bolded, "*", "<em>", "</em>"));
         }
-        result.push_str(part);
     }
-    if bold_open {
-        result.push_str("</strong>");
-    }
-    result
+    out
 }

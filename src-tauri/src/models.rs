@@ -283,6 +283,8 @@ pub struct ExportRequest {
     pub output_path: String,
     pub template_id: String,
     #[serde(default)]
+    pub selection_mode: Option<String>,
+    #[serde(default)]
     pub selected_categories: Vec<String>,
     #[serde(default)]
     pub selected_entry_ids: Vec<String>,
@@ -298,6 +300,13 @@ pub struct ExportResult {
     pub format: String,
     pub entry_count: usize,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetCleanupResult {
+    pub removed_count: usize,
+    pub freed_bytes: u64,
+    pub removed_files: Vec<String>,
 }
 
 pub fn default_categories() -> Vec<CategoryDef> {
