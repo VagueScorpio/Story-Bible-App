@@ -39,6 +39,23 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
     setErrorMsg(null);
   };
 
+  type CalendarListKey = "eras" | "months" | "time_units";
+  const updateListItem = <K extends CalendarListKey>(
+    key: K,
+    idx: number,
+    patch: Partial<CalendarDef[K][number]>
+  ) =>
+    updateSelected((c) => ({
+      ...c,
+      [key]: c[key].map((item, i) => (i === idx ? { ...item, ...patch } : item)),
+    }));
+
+  const removeListItem = (key: CalendarListKey, idx: number) =>
+    updateSelected((c) => ({
+      ...c,
+      [key]: c[key].filter((_, i) => i !== idx),
+    }));
+
   const handleAddCalendar = () => {
     const id = `cal-${Date.now()}`;
     const next: CalendarDef = {
@@ -261,12 +278,7 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                   <input
                     value={era.name}
                     onChange={(e) =>
-                      updateSelected((c) => ({
-                        ...c,
-                        eras: c.eras.map((item, i) =>
-                          i === idx ? { ...item, name: e.target.value } : item
-                        ),
-                      }))
+                      updateListItem("eras", idx, { name: e.target.value })
                     }
                     placeholder="Era name"
                     className="col-span-4 px-2.5 py-1.5 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100"
@@ -274,14 +286,7 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                   <input
                     value={era.abbreviation}
                     onChange={(e) =>
-                      updateSelected((c) => ({
-                        ...c,
-                        eras: c.eras.map((item, i) =>
-                          i === idx
-                            ? { ...item, abbreviation: e.target.value }
-                            : item
-                        ),
-                      }))
+                      updateListItem("eras", idx, { abbreviation: e.target.value })
                     }
                     placeholder="Abbr (e.g. AE)"
                     className="col-span-2 px-2.5 py-1.5 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100"
@@ -290,17 +295,9 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                     type="number"
                     value={era.start_year ?? ""}
                     onChange={(e) =>
-                      updateSelected((c) => ({
-                        ...c,
-                        eras: c.eras.map((item, i) =>
-                          i === idx
-                            ? {
-                                ...item,
-                                start_year: parseOptionalInt(e.target.value),
-                              }
-                            : item
-                        ),
-                      }))
+                      updateListItem("eras", idx, {
+                        start_year: parseOptionalInt(e.target.value),
+                      })
                     }
                     placeholder="Start yr"
                     className="col-span-2 px-2.5 py-1.5 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100"
@@ -309,28 +306,15 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                     type="number"
                     value={era.end_year ?? ""}
                     onChange={(e) =>
-                      updateSelected((c) => ({
-                        ...c,
-                        eras: c.eras.map((item, i) =>
-                          i === idx
-                            ? {
-                                ...item,
-                                end_year: parseOptionalInt(e.target.value),
-                              }
-                            : item
-                        ),
-                      }))
+                      updateListItem("eras", idx, {
+                        end_year: parseOptionalInt(e.target.value),
+                      })
                     }
                     placeholder="End yr"
                     className="col-span-3 px-2.5 py-1.5 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100"
                   />
                   <button
-                    onClick={() =>
-                      updateSelected((c) => ({
-                        ...c,
-                        eras: c.eras.filter((_, i) => i !== idx),
-                      }))
-                    }
+                    onClick={() => removeListItem("eras", idx)}
                     className="col-span-1 p-1.5 text-zinc-500 hover:text-rose-400 justify-self-end"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -380,12 +364,7 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                   <input
                     value={m.name}
                     onChange={(e) =>
-                      updateSelected((c) => ({
-                        ...c,
-                        months: c.months.map((item, i) =>
-                          i === idx ? { ...item, name: e.target.value } : item
-                        ),
-                      }))
+                      updateListItem("months", idx, { name: e.target.value })
                     }
                     className="flex-1 min-w-0 px-2 py-1 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100"
                   />
@@ -393,27 +372,16 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                     type="number"
                     min={1}
                     value={m.days}
-                    onChange={(e) => {
-                      const parsed = parseOptionalInt(e.target.value);
-                      updateSelected((c) => ({
-                        ...c,
-                        months: c.months.map((item, i) =>
-                          i === idx
-                            ? { ...item, days: Math.max(1, parsed ?? 1) }
-                            : item
-                        ),
-                      }));
-                    }}
+                    onChange={(e) =>
+                      updateListItem("months", idx, {
+                        days: Math.max(1, parseOptionalInt(e.target.value) ?? 1),
+                      })
+                    }
                     className="w-16 px-2 py-1 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100 text-right"
                   />
                   <span className="text-[11px] text-zinc-500">d</span>
                   <button
-                    onClick={() =>
-                      updateSelected((c) => ({
-                        ...c,
-                        months: c.months.filter((_, i) => i !== idx),
-                      }))
-                    }
+                    onClick={() => removeListItem("months", idx)}
                     className="p-1 text-zinc-500 hover:text-rose-400"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -465,12 +433,7 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                   <input
                     value={u.name}
                     onChange={(e) =>
-                      updateSelected((c) => ({
-                        ...c,
-                        time_units: c.time_units.map((item, i) =>
-                          i === idx ? { ...item, name: e.target.value } : item
-                        ),
-                      }))
+                      updateListItem("time_units", idx, { name: e.target.value })
                     }
                     placeholder="Unit (e.g. Bell)"
                     className="col-span-2 px-2.5 py-1.5 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100"
@@ -478,12 +441,7 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                   <input
                     value={u.plural}
                     onChange={(e) =>
-                      updateSelected((c) => ({
-                        ...c,
-                        time_units: c.time_units.map((item, i) =>
-                          i === idx ? { ...item, plural: e.target.value } : item
-                        ),
-                      }))
+                      updateListItem("time_units", idx, { plural: e.target.value })
                     }
                     placeholder="Plural (Bells)"
                     className="col-span-2 px-2.5 py-1.5 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100"
@@ -491,14 +449,9 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                   <input
                     value={u.equivalent_text}
                     onChange={(e) =>
-                      updateSelected((c) => ({
-                        ...c,
-                        time_units: c.time_units.map((item, i) =>
-                          i === idx
-                            ? { ...item, equivalent_text: e.target.value }
-                            : item
-                        ),
-                      }))
+                      updateListItem("time_units", idx, {
+                        equivalent_text: e.target.value,
+                      })
                     }
                     placeholder="Equivalent (e.g. 60 mins)"
                     className="col-span-3 px-2.5 py-1.5 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100"
@@ -506,23 +459,13 @@ export const CalendarManager: React.FC<CalendarManagerProps> = ({
                   <input
                     value={u.notes}
                     onChange={(e) =>
-                      updateSelected((c) => ({
-                        ...c,
-                        time_units: c.time_units.map((item, i) =>
-                          i === idx ? { ...item, notes: e.target.value } : item
-                        ),
-                      }))
+                      updateListItem("time_units", idx, { notes: e.target.value })
                     }
                     placeholder="Lore / usage notes"
                     className="col-span-4 px-2.5 py-1.5 text-sm rounded bg-zinc-950 border border-zinc-800 text-zinc-100"
                   />
                   <button
-                    onClick={() =>
-                      updateSelected((c) => ({
-                        ...c,
-                        time_units: c.time_units.filter((_, i) => i !== idx),
-                      }))
-                    }
+                    onClick={() => removeListItem("time_units", idx)}
                     className="col-span-1 p-1.5 text-zinc-500 hover:text-rose-400 justify-self-end"
                   >
                     <Trash2 className="w-4 h-4" />
