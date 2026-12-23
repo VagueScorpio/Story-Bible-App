@@ -165,29 +165,34 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
     }
   };
 
-  const handleRunExport = async () => {
+  const executeFileExport = async (
+    targetFormat: string,
+    fileSuffix: string,
+    ext: string,
+    label: string,
+    emptyAction: string
+  ) => {
     if (matchedCount === 0) {
-      setErrorMsg("Select at least one category or entry before exporting.");
+      setErrorMsg(`Select at least one category or entry before ${emptyAction}.`);
       return;
     }
     setErrorMsg(null);
     setStatusMsg(null);
-    const fmtObj = FORMAT_OPTIONS.find((f) => f.id === format) ?? FORMAT_OPTIONS[0];
     const safeTitle =
       projectTitle.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") ||
       "story_bible";
 
     try {
       const outputPath = await api.pickExportOutput(
-        safeTitle,
-        fmtObj.ext,
-        fmtObj.label
+        `${safeTitle}${fileSuffix}`,
+        ext,
+        label
       );
       if (!outputPath) return;
 
       setBusy(true);
       const res = await api.runExport({
-        format,
+        format: targetFormat,
         output_path: outputPath,
         template_id: templateId,
         selection_mode: selectionMode,
@@ -202,6 +207,11 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleRunExport = () => {
+    const fmtObj = FORMAT_OPTIONS.find((f) => f.id === format) ?? FORMAT_OPTIONS[0];
+    return executeFileExport(format, "", fmtObj.ext, fmtObj.label, "exporting");
   };
 
   const handlePrintRichHtml = async () => {
@@ -250,41 +260,8 @@ export const ExportStudio: React.FC<ExportStudioProps> = ({
     }
   };
 
-  const handleSavePrintHtml = async () => {
-    if (matchedCount === 0) {
-      setErrorMsg("Select at least one category or entry before saving HTML.");
-      return;
-    }
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      const safeTitle =
-        projectTitle.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") ||
-        "story_bible";
-      const out = await api.pickExportOutput(
-        `${safeTitle}_print`,
-        "html",
-        "Print-Ready HTML"
-      );
-      if (!out) return;
-      setBusy(true);
-      const res = await api.runExport({
-        format: "html",
-        output_path: out,
-        template_id: templateId,
-        selection_mode: selectionMode,
-        selected_categories: effectiveCategories,
-        selected_entry_ids: effectiveEntryIds,
-        excel_mode: excelMode,
-        include_images: includeImages,
-      });
-      setStatusMsg(res.message);
-    } catch (err) {
-      setErrorMsg(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleSavePrintHtml = () =>
+    executeFileExport("html", "_print", "html", "Print-Ready HTML", "saving HTML");
 
   const handlePreviewTemplate = async () => {
     setPreviewError(null);
