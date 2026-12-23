@@ -49,26 +49,27 @@ import {
   formatEntryDate,
 } from "./utils/continuity";
 
+const CATEGORY_ICONS: Record<string, typeof Tag> = {
+  users: Users,
+  calendar: Calendar,
+  "map-pin": MapPin,
+  shield: Shield,
+  sword: Sword,
+  "book-open": BookOpen,
+  "git-branch": GitBranch,
+};
+
 function renderCategoryIcon(icon: string, className = "w-4 h-4") {
-  switch (icon) {
-    case "users":
-      return <Users className={className} />;
-    case "calendar":
-      return <Calendar className={className} />;
-    case "map-pin":
-      return <MapPin className={className} />;
-    case "shield":
-      return <Shield className={className} />;
-    case "sword":
-      return <Sword className={className} />;
-    case "book-open":
-      return <BookOpen className={className} />;
-    case "git-branch":
-      return <GitBranch className={className} />;
-    default:
-      return <Tag className={className} />;
-  }
+  const Icon = CATEGORY_ICONS[icon] ?? Tag;
+  return <Icon className={className} />;
 }
+
+const WORKSPACE_TABS: { id: WorkspaceTab; label: string; icon: typeof Layers }[] = [
+  { id: "entries", label: "Entries", icon: Layers },
+  { id: "timeline", label: "Timeline & Continuity", icon: Clock },
+  { id: "calendars", label: "Calendars", icon: Calendar },
+  { id: "export", label: "Export & Templates", icon: Download },
+];
 
 const TIER_RANK: Record<string, number> = {
   Main: 0,
@@ -200,16 +201,20 @@ export function App() {
     if (switchToEntries) setActiveTab("entries");
   };
 
-  const handleOpenProject = async (path: string) => {
-    const loaded = await api.openProject(path);
+  const activateProject = async (loaded: LoadedProject, initialEntryId: string | null) => {
     setProject(loaded);
     setSelectedCategory("all");
-    setSelectedEntryId(loaded.entries[0]?.id ?? null);
+    setSelectedEntryId(initialEntryId);
     setEditorDirty(false);
     setActiveTab("entries");
     setShowProjectHub(false);
     setAppError(null);
     await refreshProjectsList();
+  };
+
+  const handleOpenProject = async (path: string) => {
+    const loaded = await api.openProject(path);
+    await activateProject(loaded, loaded.entries[0]?.id ?? null);
   };
 
   const handleCreateProject = async (params: {
@@ -219,14 +224,7 @@ export function App() {
     customParentDir?: string | null;
   }) => {
     const loaded = await api.createProject(params);
-    setProject(loaded);
-    setSelectedCategory("all");
-    setSelectedEntryId(null);
-    setEditorDirty(false);
-    setActiveTab("entries");
-    setShowProjectHub(false);
-    setAppError(null);
-    await refreshProjectsList();
+    await activateProject(loaded, null);
   };
 
   const handleCreateEntry = async (forcedCategory?: string) => {
@@ -579,56 +577,26 @@ export function App() {
 
         {/* Workspace Mode Tabs */}
         <nav className="flex items-center gap-1 bg-zinc-950/80 p-1 rounded-xl border border-zinc-800">
-          <button
-            onClick={() => void navigateToTab("entries")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-              activeTab === "entries"
-                ? "bg-indigo-600 text-white"
-                : "text-zinc-400 hover:text-zinc-100"
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            Entries
-          </button>
-          <button
-            onClick={() => void navigateToTab("timeline")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-              activeTab === "timeline"
-                ? "bg-indigo-600 text-white"
-                : "text-zinc-400 hover:text-zinc-100"
-            }`}
-          >
-            <Clock className="w-3.5 h-3.5" />
-            Timeline & Continuity
-            {continuityWarningsCount > 0 && (
-              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] flex items-center gap-0.5">
-                <AlertTriangle className="w-2.5 h-2.5" />
-                {continuityWarningsCount}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => void navigateToTab("calendars")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-              activeTab === "calendars"
-                ? "bg-indigo-600 text-white"
-                : "text-zinc-400 hover:text-zinc-100"
-            }`}
-          >
-            <Calendar className="w-3.5 h-3.5" />
-            Calendars
-          </button>
-          <button
-            onClick={() => void navigateToTab("export")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-              activeTab === "export"
-                ? "bg-indigo-600 text-white"
-                : "text-zinc-400 hover:text-zinc-100"
-            }`}
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export & Templates
-          </button>
+          {WORKSPACE_TABS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => void navigateToTab(id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                activeTab === id
+                  ? "bg-indigo-600 text-white"
+                  : "text-zinc-400 hover:text-zinc-100"
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {label}
+              {id === "timeline" && continuityWarningsCount > 0 && (
+                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] flex items-center gap-0.5">
+                  <AlertTriangle className="w-2.5 h-2.5" />
+                  {continuityWarningsCount}
+                </span>
+              )}
+            </button>
+          ))}
         </nav>
 
         <button
