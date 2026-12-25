@@ -1,6 +1,6 @@
 [package]
 name = "story-bible"
-version = "0.1.1"
+version = "0.1.2"
 description = "Story Bible — Portable cross-platform worldbuilding & continuity manager"
 authors = ["Story Bible"]
 edition = "2024"
